@@ -1,5 +1,5 @@
-local uv, api, ai = vim.uv, vim.api, require('ai_fe')
-local root = vim.env.AI_FE_PROJECT
+local uv, api, llmfe = vim.uv, vim.api, require('llmfe')
+local root = vim.env.LLMFE_PROJECT
 if not root then
   root = vim.fn.tempname()
   vim.fn.mkdir(root, 'p')
@@ -18,7 +18,7 @@ if not root then
         'set rtp+=.',
         '-l',
         'tests/persistence.lua',
-      }, { env = { AI_FE_PROJECT = root, AI_FE_STAGE = tostring(i), XDG_STATE_HOME = root .. '/state' } })
+      }, { env = { LLMFE_PROJECT = root, LLMFE_STAGE = tostring(i), XDG_STATE_HOME = root .. '/state' } })
       :wait(6000)
     assert(result.code == 0, result.stderr)
   end
@@ -27,8 +27,16 @@ if not root then
   return
 end
 
-local stage = tonumber(vim.env.AI_FE_STAGE)
-local path = vim.fn.stdpath('state') .. '/ai_fe/' .. vim.fn.sha256(root) .. '.json'
+local stage = tonumber(vim.env.LLMFE_STAGE)
+local path = vim.fn.stdpath('state') .. '/llmfe/' .. vim.fn.sha256(root) .. '.json'
+local previous = vim.fn.stdpath('state') .. '/ai_fe'
+if stage == 2 then
+  -- Simulate upgrading a project that already has decisions and a provider session.
+  assert(uv.fs_rename(vim.fs.dirname(path), previous))
+  local workspace = previous .. '/work/' .. vim.fn.sha256(root)
+  vim.fn.mkdir(workspace, 'p', 448)
+  assert(require('llmfe.providers.process').workspace(root) == workspace)
+end
 local function records()
   assert(bit.band(uv.fs_stat(path).mode, 511) == 384)
   return vim.json.decode(table.concat(vim.fn.readfile(path), '\n')).decisions
@@ -50,10 +58,10 @@ function provider.compact(data, cb)
   summary = vim.json.decode(data)
   cb()
 end
-ai.setup({ root = root, provider = provider, context_bytes = 0 })
+llmfe.setup({ root = root, provider = provider, context_bytes = 0 })
 assert(not submitted and resumed == false)
-vim.cmd('AI update in this file')
-assert(vim.wait(2000, function() return ai.status().phase == 'review' end, 5), vim.inspect(ai.status()))
+vim.cmd('LLMFE update in this file')
+assert(vim.wait(2000, function() return llmfe.status().phase == 'review' end, 5), vim.inspect(llmfe.status()))
 if stage == 1 then
   assert(resumed == nil and #submitted.decisions == 0)
   api.nvim_feedkeys(vim.keycode('<CR>'), 'mx', false)
@@ -62,18 +70,19 @@ if stage == 1 then
   assert(#partial == 1 and partial[1].accepted, vim.inspect(partial))
   api.nvim_feedkeys(vim.keycode('<Esc>u'), 'mx', false)
   assert(vim.fn.getline(1) == 'first')
-  vim.cmd('AI')
+  vim.cmd('LLMFE')
   api.nvim_feedkeys(vim.keycode('<BS>'), 'mx', false)
-  assert(vim.wait(800, function() return not ai.status().compacting end, 5))
+  assert(vim.wait(800, function() return not llmfe.status().compacting end, 5))
   assert(summary and #summary == 2 and summary[1].live == 'first', vim.inspect(summary))
   assert(not summary[2].accepted)
   assert(vim.deep_equal(summary, records()))
 elseif stage == 2 then
   assert(resumed == 'persisted-id')
   assert(#submitted.decisions == 2 and submitted.decisions[1].live == 'first')
-  vim.cmd('AIForget')
+  assert(#records() == 2 and not uv.fs_lstat(previous .. '/' .. vim.fs.basename(path)))
+  vim.cmd('LLMFEForget')
   assert(not uv.fs_lstat(path))
 else
   assert(resumed == nil and #submitted.decisions == 0)
-  vim.cmd('AI!')
+  vim.cmd('LLMFE!')
 end

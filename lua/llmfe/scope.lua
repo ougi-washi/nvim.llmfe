@@ -1,4 +1,5 @@
 local api, uv = vim.api, vim.uv
+local state = require('llmfe.state')
 local M = {}
 
 local lpeg = vim.lpeg
@@ -90,11 +91,15 @@ end
 
 function M.excluded(name, exclude) return restriction(name, exclude) ~= nil end
 
-local function state_path(path)
-  local state = vim.fn.stdpath('state') .. '/ai_fe'
-  if path == state or relative(state, path) then return true end
-  local canonical = uv.fs_realpath(state)
+local function inside(dir, path)
+  if path == dir or relative(dir, path) then return true end
+  local canonical = uv.fs_realpath(dir)
   return canonical and (canonical == path or relative(canonical, path))
+end
+
+local function state_path(path)
+  local dir, previous = state.paths()
+  return inside(dir, path) or inside(previous, path)
 end
 
 function M.directory(root, name, exclude)
@@ -373,7 +378,7 @@ function M.resolve(config, origin, instruction, cb)
   end
   vim.schedule(function()
     if cancelled then return end
-    local spec, err = require('ai_fe.scope_parse')(instruction)
+    local spec, err = require('llmfe.scope_parse')(instruction)
     if not spec then return finish(err) end
     local limit = config.max_files or 50
     if type(limit) ~= 'number' or limit < 1 or limit % 1 ~= 0 then return finish('max_files') end

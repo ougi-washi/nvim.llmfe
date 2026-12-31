@@ -1,6 +1,6 @@
 local api = vim.api
-local range = require('ai_fe.range')
-local targets = require('ai_fe.targets')
+local range = require('llmfe.range')
+local targets = require('llmfe.targets')
 local M = {}
 
 local function here()
@@ -105,7 +105,7 @@ end
 function M:blocked(err)
   self.phase, self.issue = 'paused', err
   local _, buf, row = here()
-  self.view:status(buf, row, '! ' .. err .. '   ' .. self.config.key_hint .. ' ↻   :AI!', 'DiagnosticWarn')
+  self.view:status(buf, row, '! ' .. err .. '   ' .. self.config.key_hint .. ' ↻   :LLMFE!', 'DiagnosticWarn')
 end
 
 local function excerpt(s, limit)
@@ -131,7 +131,7 @@ function M:decide(accept)
     before = excerpt(table.concat(h.old, '\n'), 192),
     after = excerpt(proposed, 192),
     refinement = evidence.refinement,
-    references = #evidence.refs > 0 and require('ai_fe.memory').references(evidence.refs) or nil,
+    references = #evidence.refs > 0 and require('llmfe.memory').references(evidence.refs) or nil,
   }
   self.decisions[#self.decisions + 1] = choice
   self.session:record(self.origin.root, choice)
@@ -153,7 +153,7 @@ function M:settle()
         local ok, current = pcall(range.read, position)
         if ok and not vim.deep_equal(current, h.variants[h.variant]) then
           local live = table.concat(current, '\n')
-          if require('ai_fe.scope').is_text(live) then record.live = excerpt(live, 192) end
+          if require('llmfe.scope').is_text(live) then record.live = excerpt(live, 192) end
         end
       end
       if not fingerprints[t] then

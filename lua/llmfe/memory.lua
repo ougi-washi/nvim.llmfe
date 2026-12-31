@@ -1,4 +1,5 @@
 local uv = vim.uv
+local state = require('llmfe.state')
 local M = {}
 local Record = {}
 Record.__index = Record
@@ -26,8 +27,7 @@ local function read(path)
 end
 
 function M.open(root, config)
-  local dir = vim.fn.stdpath('state') .. '/ai_fe'
-  local file = dir .. '/' .. vim.fn.sha256(root) .. '.json'
+  local dir, file = state.record(root, config.memory.persist)
   local data = config.memory.persist and read(file) or nil
   local name = type(config.provider) == 'string' and config.provider or 'custom'
   local profile = vim.fn.sha256(vim.json.encode({
@@ -85,7 +85,7 @@ function Record:set_id(id, policy)
 end
 
 function Record:history(exclude, project)
-  local scope = require('ai_fe.scope')
+  local scope = require('llmfe.scope')
   local records = {}
   local function allowed(path)
     return type(path) == 'string'
@@ -138,7 +138,12 @@ function Record:append(decision)
 end
 
 function Record:forget()
-  if uv.fs_lstat(self.path) and not uv.fs_unlink(self.path) then return nil, 'state' end
+  for _, dir in ipairs({ state.paths() }) do
+    local path = dir .. '/' .. vim.fs.basename(self.path)
+    if (uv.fs_lstat(dir) or {}).type == 'directory' and uv.fs_lstat(path) and not uv.fs_unlink(path) then
+      return nil, 'state'
+    end
+  end
   return true
 end
 

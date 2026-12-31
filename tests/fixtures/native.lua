@@ -13,9 +13,9 @@ local models = {
   codex = 'gpt-6.3-astra',
 }
 local function open(id)
-  local a = require('ai_fe.providers.' .. name).new()
+  local a = require('llmfe.providers.' .. name).new()
   local config = { root = vim.env.HOME, timeout = 8000, max_bytes = 262144 }
-  if not vim.env.AI_FE_NATIVE_DEFAULTS then
+  if not vim.env.LLMFE_NATIVE_DEFAULTS then
     config.effort = name == 'codex' and 'low' or name ~= 'acp' and 'high' or nil
     config.fast = name == 'codex' or nil
     config.model = models[name]
@@ -40,10 +40,10 @@ local function edit(a, id)
   local targets = { { id = 'file_1', relative = 'example.lua', text = 'return 41', linewise = true } }
   local marker = id == 6 and 'project_fresh' or id == 4 and 'project_beta' or 'project_alpha'
   local plan = { targets = targets, instruction = marker .. ' replace 41 with 42' }
-  local request = require('ai_fe.prompt').build(id, plan, {}, {}, nil, {}, { results = {} })
+  local request = require('llmfe.prompt').build(id, plan, {}, {}, nil, {}, { results = {} })
   local output, session = await(function(cb) a.request(request, cb) end)
-  local parsed = assert(require('ai_fe.lookup').decode(output, 262144))
-  local changes = assert(require('ai_fe.patch').build(targets, parsed.proposal, 262144))
+  local parsed = assert(require('llmfe.lookup').decode(output, 262144))
+  local changes = assert(require('llmfe.patch').build(targets, parsed.proposal, 262144))
   assert(session and #changes == 1 and changes[1].variants[1][1] == 'return 42')
   return session
 end
@@ -51,14 +51,14 @@ end
 local first = open()
 -- A generated, extension-free dependency is discoverable only by asking
 -- the editor for it. Both protocol rounds must use one native session.
-local ai, id, rounds = require('ai_fe'), nil, 0
+local llmfe, id, rounds = require('llmfe'), nil, 0
 local root = vim.fn.tempname()
 vim.fn.mkdir(root, 'p')
 local source, dep = vim.env.GRAPH_SOURCE, vim.env.GRAPH_PATH
 vim.fn.writefile({ source }, root .. '/input')
 vim.fn.writefile({ vim.env.GRAPH_VALUE }, root .. '/' .. dep)
 vim.cmd.edit(root .. '/input')
-ai.setup({
+llmfe.setup({
   root = root,
   memory = { persist = false },
   provider = {
@@ -74,9 +74,9 @@ ai.setup({
     end,
   },
 })
-ai.edit('project_alpha ' .. source)
-assert(vim.wait(20000, function() return ai.status().phase ~= 'generating' end, 5))
-assert(ai.status().phase == 'review' and rounds == 2, vim.inspect(ai.status()))
+llmfe.edit('project_alpha ' .. source)
+assert(vim.wait(20000, function() return llmfe.status().phase ~= 'generating' end, 5))
+assert(llmfe.status().phase == 'review' and rounds == 2, vim.inspect(llmfe.status()))
 vim.api.nvim_feedkeys(vim.keycode('<CR>'), 'mx', false)
 assert(vim.fn.getline(1) == vim.env.GRAPH_VALUE and vim.fn.readfile(root .. '/input')[1] == source)
 vim.fn.delete(root, 'rf')

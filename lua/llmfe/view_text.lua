@@ -36,7 +36,7 @@ local function segments(line, ranges, hl, prefix, suffix)
   push(prefix, 'Normal')
   for _, range in ipairs(ranges) do
     push(line:sub(pos + 1, range[1]), hl)
-    push(line:sub(range[1] + 1, range[2]), { hl, 'AiFeWord' })
+    push(line:sub(range[1] + 1, range[2]), { hl, 'LlmfeWord' })
     pos = range[2]
   end
   push(line:sub(pos + 1), hl)

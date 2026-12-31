@@ -1,5 +1,5 @@
 -- Generated graphs only. No syntax, parser, language or file layout assumptions.
-local ai, api = require('ai_fe'), vim.api
+local llmfe, api = require('llmfe'), vim.api
 local root = vim.fn.tempname()
 local function id() return 'x' .. vim.fn.sha256(tostring(math.random()) .. root):sub(1, 10) end
 local function file(name, lines)
@@ -8,7 +8,7 @@ local function file(name, lines)
 end
 local function capture(instruction)
   local payload
-  ai.setup({
+  llmfe.setup({
     root = root,
     memory = { persist = false },
     provider = {
@@ -18,9 +18,9 @@ local function capture(instruction)
       end,
     },
   })
-  ai.edit(instruction)
-  assert(vim.wait(5000, function() return ai.status().phase ~= 'generating' end, 5))
-  assert(payload, vim.inspect(ai.status()))
+  llmfe.edit(instruction)
+  assert(vim.wait(5000, function() return llmfe.status().phase ~= 'generating' end, 5))
+  assert(payload, vim.inspect(llmfe.status()))
   return payload
 end
 

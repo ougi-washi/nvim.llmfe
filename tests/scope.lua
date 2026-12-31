@@ -13,7 +13,7 @@ local function eq(expected, actual)
 end
 
 local function run()
-  local scope = require('ai_fe.scope')
+  local scope = require('llmfe.scope')
   vim.fn.mkdir(root .. '/.git', 'p')
   root = assert(uv.fs_realpath(root))
   local path = write('src/main.c', { 'int main(void) {', '  return allocate();', '}' })
@@ -257,7 +257,7 @@ local function run()
     api.nvim_buf_delete(id, { force = true })
   end
 
-  local context = require('ai_fe.context')
+  local context = require('llmfe.context')
   local function collect(options, prompt, expected_err)
     local result, problem
     local request = type(prompt) == 'table' and prompt or resolve(prompt or 'simplify', options)
@@ -397,7 +397,7 @@ local function run()
       is_closing = function() return closed end,
     }
   end
-  local client = assert(vim.lsp.start({ name = 'ai-fe-test', cmd = server, root_dir = root }))
+  local client = assert(vim.lsp.start({ name = 'llmfe-test', cmd = server, root_dir = root }))
   assert(vim.wait(1000, function() return #vim.lsp.get_clients({ bufnr = buf }) > 0 end))
   parts = collect({ exclude = { '**/denied.c' } })
   eq('struct definition {};', parts['src/definition.h'])

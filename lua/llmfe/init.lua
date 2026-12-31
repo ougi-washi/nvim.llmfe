@@ -14,7 +14,7 @@ local defaults = {
 
 local function validate(opts)
   local function check(name, condition)
-    if not condition then error('ai_fe: ' .. name, 4) end
+    if not condition then error('llmfe: ' .. name, 4) end
   end
   local function strings(xs)
     return vim.islist(xs) and vim.iter(xs):all(function(s) return type(s) == 'string' and s ~= '' end)
@@ -39,7 +39,7 @@ local function validate(opts)
 end
 
 function M.setup(options)
-  if vim.fn.has('nvim-0.12') == 0 then error('ai_fe: nvim 0.12+') end
+  if vim.fn.has('nvim-0.12') == 0 then error('llmfe: nvim 0.12+') end
   options = options or {}
   local opts = vim.tbl_extend('force', defaults, options)
   opts.memory = vim.tbl_extend('force', defaults.memory, options.memory or {})
@@ -57,37 +57,37 @@ function M.setup(options)
     mapping = nil
   end
   local key = opts.key and opts.key:gsub('<[Ll]eader>', function() return vim.g.mapleader or '\\' end)
-  opts.key_hint = key or ':AI'
-  editor = require('ai_fe.editor').new(opts)
+  opts.key_hint = key or ':LLMFE'
+  editor = require('llmfe.editor').new(opts)
   if key and key ~= '' and vim.fn.mapcheck(key, 'n') == '' and vim.fn.mapcheck(key, 'x') == '' then
     mapping = key
     callback = function() editor:invoke() end
-    vim.keymap.set({ 'n', 'x' }, key, callback, { silent = true, desc = 'AI · edit / revise / resume' })
+    vim.keymap.set({ 'n', 'x' }, key, callback, { silent = true, desc = 'LLMFE · edit / revise / resume' })
   else
-    opts.key_hint = ':AI'
+    opts.key_hint = ':LLMFE'
   end
   -- Ex passes the same line numbers for '<,'> and an explicit numeric
   -- range. Inspect the command before its visual marks are lost.
   local visual
   vim.api.nvim_create_autocmd('CmdlineLeave', {
-    group = 'AiFe',
+    group = 'Llmfe',
     pattern = ':',
     callback = function()
-      visual = vim.fn.getcmdline():match("^%s*'<,'>AI%f[%A]") and vim.fn.visualmode() or nil
+      visual = vim.fn.getcmdline():match("^%s*'<,'>LLMFE%f[%A]") and vim.fn.visualmode() or nil
     end,
   })
-  vim.api.nvim_create_user_command('AI', function(cmd)
+  vim.api.nvim_create_user_command('LLMFE', function(cmd)
     local span = cmd.range > 0 and { cmd.line1, cmd.line2, visual = visual } or nil
     visual = nil
     if cmd.bang then return editor:reset() end
     editor:invoke(cmd.args ~= '' and cmd.args or nil, span)
   end, { bang = true, range = true, nargs = '*', desc = 'Inline edit' })
   vim.api.nvim_create_user_command(
-    'AIForget',
+    'LLMFEForget',
     function() editor:forget() end,
     { desc = 'Forget project memory' }
   )
-  vim.api.nvim_create_user_command('AIContext', function()
+  vim.api.nvim_create_user_command('LLMFEContext', function()
     local rows = {}
     for _, ref in ipairs(M.context()) do
       rows[#rows + 1] = ('%s  %d–%d'):format(ref.path, ref.line, ref.last)
@@ -98,7 +98,7 @@ end
 
 function M.context()
   if not editor then return {} end
-  local root = require('ai_fe.scope').root(vim.api.nvim_get_current_buf(), editor.config)
+  local root = require('llmfe.scope').root(vim.api.nvim_get_current_buf(), editor.config)
   return vim.deepcopy(editor.reports[root] or {})
 end
 

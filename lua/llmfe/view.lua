@@ -1,5 +1,5 @@
 local api, fn = vim.api, vim.fn
-local text = require('ai_fe.view_text')
+local text = require('llmfe.view_text')
 local View = {}
 View.__index = View
 
@@ -150,7 +150,7 @@ local function removed(self, item)
   for _, word in ipairs(item.words) do
     mark(self, item.row, item.col + word[1], {
       end_col = item.col + word[2],
-      hl_group = { 'DiffDelete', 'AiFeWord' },
+      hl_group = { 'DiffDelete', 'LlmfeWord' },
       priority = 160,
     })
   end
@@ -263,7 +263,7 @@ function View:show(o)
   self.last = math.max(self.first, math.min(o.end_row - (o.linewise and 1 or 0), limit))
   pending_signs(self, o, limit)
   api.nvim__ns_set(self.ns, { wins = { o.win } })
-  api.nvim_set_hl(0, 'AiFeWord', { default = true, bold = true, underline = true })
+  api.nvim_set_hl(0, 'LlmfeWord', { default = true, bold = true, underline = true })
   api.nvim_win_call(o.win, function()
     self.width, self.height = api.nvim_win_get_width(0), api.nvim_win_get_height(0)
     self.gutter = math.max(2, fn.getwininfo(o.win)[1].textoff)

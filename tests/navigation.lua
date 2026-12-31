@@ -1,6 +1,6 @@
 -- Real mappings, extmarks and redraw. No model or network time in the sample.
-local api, ai = vim.api, require('ai_fe')
-local count = tonumber(vim.env.AI_FE_BENCH) or 200
+local api, llmfe = vim.api, require('llmfe')
+local count = tonumber(vim.env.LLMFE_BENCH) or 200
 local source, replacement = {}, {}
 for i = 1, count do
   source[2 * i - 1], source[2 * i] = 'local k' .. i .. ' = 1', '-- separator ' .. i
@@ -15,13 +15,13 @@ local fake = {
   end,
 }
 vim.env.XDG_STATE_HOME = vim.fn.tempname()
-ai.setup({ provider = fake, context_bytes = 0 })
-vim.cmd('AI update in this file')
-assert(vim.wait(2000, function() return ai.status().phase == 'review' end, 5), vim.inspect(ai.status()))
-assert(ai.status().total == count, vim.inspect(ai.status()))
+llmfe.setup({ provider = fake, context_bytes = 0 })
+vim.cmd('LLMFE update in this file')
+assert(vim.wait(2000, function() return llmfe.status().phase == 'review' end, 5), vim.inspect(llmfe.status()))
+assert(llmfe.status().total == count, vim.inspect(llmfe.status()))
 local times = {}
 for i = 1, count do
-  assert(ai.status().index == i and not ai.status().stale)
+  assert(llmfe.status().index == i and not llmfe.status().stale)
   local start = vim.uv.hrtime()
   api.nvim_feedkeys(vim.keycode(i % 2 == 0 and '<CR>' or '<BS>'), 'mx', false)
   vim.cmd('redraw')
@@ -37,7 +37,7 @@ print(
     times[count]
   )
 )
-assert(ai.status().phase == 'idle')
+assert(llmfe.status().phase == 'idle')
 for i = 1, count do
   assert(vim.fn.getline(2 * i - 1) == (i % 2 == 0 and replacement or source)[2 * i - 1])
 end

@@ -12,7 +12,7 @@ function M.interrupt(job, timeout, disconnect)
 end
 
 -- A cancelled refinement can still be draining the final response when
--- :AI! finishes a partially accepted review and requests compaction.
+-- :LLMFE! finishes a partially accepted review and requests compaction.
 function M.queue(job, queued, run, cb, id)
   if job.cancelled and not queued then return { run = run, cb = cb, id = id } end
   cb('busy')
@@ -27,7 +27,7 @@ end
 -- Never run provider discovery in a project checkout. Stable across restarts
 -- so a resumed session can be checked against its original workspace.
 function M.workspace(root)
-  local path = vim.fn.stdpath('state') .. '/ai_fe/work/' .. vim.fn.sha256(root)
+  local path = require('llmfe.state').workspace(root)
   local ok = pcall(vim.fn.mkdir, path, 'p', 448)
   if not ok or (vim.uv.fs_lstat(path) or {}).type ~= 'directory' then return nil, 'workspace' end
   return vim.uv.fs_realpath(path)

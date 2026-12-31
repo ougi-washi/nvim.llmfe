@@ -1,5 +1,5 @@
-local http = require('ai_fe.providers.http')
-local process = require('ai_fe.providers.process')
+local http = require('llmfe.providers.http')
+local process = require('llmfe.providers.process')
 local M = {}
 
 local deny = { action = '*', resource = '*', effect = 'deny' }
@@ -148,7 +148,7 @@ function M.new()
     local path = desired and 'session/' .. desired or 'session'
     local body
     if not desired then
-      body = { permissions = { deny }, model = model, title = 'ai-fe', location = { directory = cwd } }
+      body = { permissions = { deny }, model = model, title = 'llmfe', location = { directory = cwd } }
     end
     api(desired and 'GET' or 'POST', path, body, function(reply, err, status)
       if desired and status == 404 then

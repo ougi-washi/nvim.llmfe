@@ -1,4 +1,4 @@
-# nvim.ai-fe
+# nvim.llmfe
 
 ```text
 v / V  →  ,a  →  ❯ simplify  ↵  →  ↵ ✓ / ⌫ ✗  →  next
@@ -36,8 +36,8 @@ make demo     # Neovim 0.12+ · offline · deterministic edits
 ```lua
 -- vim.g.mapleader = ","
 {
-  "ougi-washi/nvim.ai-fe",
-  main = "ai_fe",
+  "ougi-washi/nvim.llmfe",
+  main = "llmfe",
   opts = {
     provider = "codex",
     model = "gpt-6.3-astra",  -- optional
@@ -70,10 +70,10 @@ make demo     # Neovim 0.12+ · offline · deterministic edits
 | `! stale` → `,a` | Rebuild against live text |
 | `🔒` | Read-only · existing checkout mapping unchanged |
 | `u` / `:w` | Native undo / save |
-| `:AI` / `:'<,'>AI simplify` | Command alternative · optional range and instruction |
-| `:AIContext` | Inspect retrieved paths and line ranges |
-| `:AI!` | Cancel investigation · discard remaining proposals |
-| `:AIForget` | Clear project record, retrieved ranges and cache · detach provider session |
+| `:LLMFE` / `:'<,'>LLMFE simplify` | Command alternative · optional range and instruction |
+| `:LLMFEContext` | Inspect retrieved paths and line ranges |
+| `:LLMFE!` | Cancel investigation · discard remaining proposals |
+| `:LLMFEForget` | Clear project record, retrieved ranges and cache · detach provider session |
 
 ```text
 2/5   ↵ ✓   ⌫ ✗   ,a ↻   Pg↑↓ 1/4   Esc ⏸
@@ -140,7 +140,7 @@ Model-selected follow-up reads · coverage varies · extra rounds cost time and 
 ## Defaults
 
 ```lua
-require("ai_fe").setup({
+require("llmfe").setup({
   key = "<leader>a", -- false → commands only
   provider = "codex",
   model = nil,       -- provider default
@@ -170,7 +170,7 @@ require("ai_fe").setup({
 | `claude` | Claude Code · stream-json | `sonnet` | Native |
 | `pi` | Pi · RPC | `provider/model` | Native · small sessions retained |
 | `acp` | Gemini CLI · `command = { "gemini", "--acp" }` | `gemini-2.5-flash` | Local · effort unsupported |
-| `local` | OpenAI-compatible HTTP · `url = "http://127.0.0.1:8012/v1"` | Server model ID | Local |
+| `local` | HTTP · `/v1/chat/completions` · `url = "http://127.0.0.1:8012/v1"` | Server model ID | Local |
 
 ```text
 CLI        native authentication · neutral working directory · tools disabled
@@ -180,8 +180,9 @@ effort     advertised model levels only
 session    lazy start → reuse → VimLeave → stop → resume when available
 projects   Codex / OpenCode / Pi / Gemini → one process · separate sessions
            Claude → process restart on project switch
-memory     stdpath("state")/ai_fe/ · private project JSON · 32 recent decisions
+memory     stdpath("state")/llmfe/ · private project JSON · 32 recent decisions
            instructions + edit excerpts + file references + fingerprints + session IDs
+rename     migrate on first use · retain existing provider working directories for resume
 upgrade    v1 → v2 · preserve decisions · start fresh provider sessions
 review     ≥1 acceptance → reconcile live edits → compact once
 cache      in-memory source cache · 8 MiB / 512 files · recheck before reuse
@@ -202,7 +203,7 @@ cache      in-memory source cache · 8 MiB / 512 files · recheck before reuse
 ## Custom Lua adapter
 
 ```lua
-require("ai_fe").setup({
+require("llmfe").setup({
   provider = {
     start = function(config) end,
     capabilities = function()
@@ -264,12 +265,12 @@ proposal    queries = [] · edits only · earlier edits-only adapters supported
 ```sh
 make test                                        # headless · Python 3 · Git · rg
 make native ADAPTERS="codex opencode pi claude acp"  # installed CLIs · local synthetic APIs
-AI_FE_NATIVE_DEFAULTS=1 make native ADAPTERS="codex opencode pi claude acp"
+LLMFE_NATIVE_DEFAULTS=1 make native ADAPTERS="codex opencode pi claude acp"
 make live MODEL=/path/to/model.gguf              # local llama-server · CPU
 make live MODEL=/path/to/model.gguf LIVE_PROVIDER=pi
 ```
 
 ```vim
-:lua =require("ai_fe").status()
-:lua =require("ai_fe").context()
+:lua =require("llmfe").status()
+:lua =require("llmfe").context()
 ```

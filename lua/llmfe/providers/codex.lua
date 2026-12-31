@@ -1,4 +1,4 @@
-local process = require('ai_fe.providers.process')
+local process = require('llmfe.providers.process')
 local M = {}
 
 -- These overrides apply even when the executable is supplied by the user.
@@ -272,7 +272,7 @@ function M.new()
     proc = child
     rpc(
       'initialize',
-      { clientInfo = { name = 'ai_fe', title = 'ai-fe', version = '0.1.0' } },
+      { clientInfo = { name = 'llmfe', title = 'llmfe', version = '0.1.0' } },
       function(_, init_err)
         if init_err then return disconnect('initialize') end
         if not proc:send({ method = 'initialized', params = vim.empty_dict() }) then

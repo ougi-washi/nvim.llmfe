@@ -1,4 +1,4 @@
-local ai, api, uv = require('ai_fe'), vim.api, vim.uv
+local llmfe, api, uv = require('llmfe'), vim.api, vim.uv
 local root = vim.fn.tempname()
 vim.fn.mkdir(root .. '/src', 'p')
 vim.fn.mkdir(root .. '/tests', 'p')
@@ -9,7 +9,7 @@ vim.cmd.edit(root .. '/src/main.c')
 vim.g.mapleader = ','
 local function feed(keys) api.nvim_feedkeys(vim.keycode(keys), 'mx', false) end
 local function wait(state)
-  assert(vim.wait(1800, function() return ai.status().phase == state end, 5), vim.inspect(ai.status()))
+  assert(vim.wait(1800, function() return llmfe.status().phase == state end, 5), vim.inspect(llmfe.status()))
 end
 local checkout, normal_ga, completion = function() vim.bo.readonly = false end, function() end, function() end
 vim.keymap.set('n', '<F2>', checkout)
@@ -23,7 +23,7 @@ local fake = {
     reply(nil, { edits = { { target = t.id, before = t.text, after = 'edited' } } })
   end,
 }
-ai.setup({ provider = fake, root = root, memory = { persist = false }, context_bytes = 0 })
+llmfe.setup({ provider = fake, root = root, memory = { persist = false }, context_bytes = 0 })
 assert(vim.fn.maparg(',a', 'n', false, true).callback)
 local function confirm(cmd, keys)
   local captured
@@ -32,8 +32,8 @@ local function confirm(cmd, keys)
     { once = true, callback = function() captured = vim.fn.getcmdline() end }
   )
   api.nvim_feedkeys(vim.keycode(keys), 'nt', false)
-  ai.edit(cmd)
-  assert(vim.wait(2000, function() return captured ~= nil end, 5), vim.inspect(ai.status()))
+  llmfe.edit(cmd)
+  assert(vim.wait(2000, function() return captured ~= nil end, 5), vim.inspect(llmfe.status()))
   return captured
 end
 local filter = confirm('shorten in C files, skip generated and tests', '<CR>')
@@ -54,11 +54,11 @@ vim.cmd('edit ' .. root .. '/src/main.c')
 print('ok - inferred scope, edit filter, exclusion, cancel creation')
 
 vim.bo.readonly = true
-feed('gg0wve:AI rename<CR>')
+feed('gg0wve:LLMFE rename<CR>')
 wait('review')
 assert(calls[3].targets[1].text == 'name', vim.inspect(calls[3].targets))
 feed('<CR>')
-assert(vim.fn.getline(1) == 'long name = 1;' and ai.status().phase == 'review')
+assert(vim.fn.getline(1) == 'long name = 1;' and llmfe.status().phase == 'review')
 feed('<F2><CR>')
 wait('idle')
 assert(vim.fn.getline(1) == 'long edited = 1;')
@@ -70,17 +70,17 @@ assert(vim.fn.maparg('<CR>', 'i', false, true).callback == completion)
 print('ok - visual Ex range, read-only, F2 checkout, ga + completion')
 
 -- An on-disk change of identity between preview and acceptance is not trusted.
-ai.edit('rewrite')
+llmfe.edit('rewrite')
 wait('review')
 local path = root .. '/src/main.c'
 assert(uv.fs_rename(path, path .. '.original'))
 assert(uv.fs_symlink(root .. '/tests/deny.c', path))
 feed('<CR>')
 wait('paused')
-assert(ai.status().error == 'symlink', vim.inspect(ai.status()))
+assert(llmfe.status().error == 'symlink', vim.inspect(llmfe.status()))
 assert(vim.fn.getline(1) == 'long name = 1;')
 assert(vim.fn.readfile(path)[1] == 'secret')
-vim.cmd('AI!')
+vim.cmd('LLMFE!')
 assert(uv.fs_unlink(path))
 assert(uv.fs_rename(path .. '.original', path))
 print('ok - path rechecked before apply')

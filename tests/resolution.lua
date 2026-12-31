@@ -1,5 +1,5 @@
 -- Results from one query must not obscure a failed read in the same batch.
-local ai, api = require('ai_fe'), vim.api
+local llmfe, api = require('llmfe'), vim.api
 local root = vim.fn.tempname()
 local function id() return 'x' .. vim.fn.sha256(root .. math.random()):sub(1, 10) end
 local filename, dir, value, initial, empty, term = id(), id(), id(), id(), id(), id()
@@ -24,20 +24,20 @@ local options = {
     end,
   },
 }
-ai.setup(options)
-local function wait(fn) assert(vim.wait(3000, fn, 5), vim.inspect(ai.status())) end
+llmfe.setup(options)
+local function wait(fn) assert(vim.wait(3000, fn, 5), vim.inspect(llmfe.status())) end
 local function turn(action)
   local n = #requests
   action()
-  wait(function() return #requests > n or ai.status().phase == 'error' end)
-  assert(requests[n + 1], vim.inspect(ai.status()))
+  wait(function() return #requests > n or llmfe.status().phase == 'error' end)
+  assert(requests[n + 1], vim.inspect(llmfe.status()))
   return requests[n + 1].p
 end
 local function ask(...)
   local req = { queries = { ... }, edits = {} }
   return turn(function() requests[#requests].done(nil, req) end).results
 end
-local function edit() ai.edit(id()) end
+local function edit() llmfe.edit(id()) end
 local function propose()
   requests[#requests].done(
     nil,
@@ -45,8 +45,8 @@ local function propose()
   )
 end
 local function expect_error(reason)
-  wait(function() return ai.status().phase == 'error' end)
-  assert(ai.status().error == reason, vim.inspect(ai.status()))
+  wait(function() return llmfe.status().phase == 'error' end)
+  assert(llmfe.status().error == reason, vim.inspect(llmfe.status()))
   assert(vim.fn.getline(1) == initial and not vim.bo.modified)
 end
 local missing = { op = 'read', path = filename }
@@ -61,17 +61,17 @@ results = ask(missing, list)
 assert(vim.iter(results[2].items):any(function(i) return i.path == dir .. '/' .. empty and i.directory end))
 assert(ask({ op = 'read', path = other })[1].items[1].text == term .. ' ' .. value)
 propose()
-wait(function() return ai.status().phase == 'review' end)
+wait(function() return llmfe.status().phase == 'review' end)
 api.nvim_feedkeys(vim.keycode('<BS>'), 'mx', false)
-assert(ai.status().phase == 'idle' and not vim.bo.modified)
+assert(llmfe.status().phase == 'idle' and not vim.bo.modified)
 turn(edit)
 local miss = ask({ op = 'references', query = id() .. '.' .. term })[1]
 assert(miss.alternative and miss.items[1].path == other and miss.items[1].text:find(value, 1, true))
-vim.cmd('AI!')
+vim.cmd('LLMFE!')
 assert(launches == 1 and cancels == 1)
 propose()
 vim.wait(15)
-assert(ai.status().phase == 'idle' and not vim.bo.modified)
+assert(llmfe.status().phase == 'idle' and not vim.bo.modified)
 for _, bad in ipairs({
   { op = 'list', line = false },
   { op = 'read', path = '/' },
@@ -90,12 +90,12 @@ print(
 )
 
 options.timeout = 550
-ai.setup(options)
+llmfe.setup(options)
 turn(edit)
 vim.wait(320)
 ask({ op = 'read', path = other })
 assert(
-  vim.wait(400, function() return ai.status().phase == 'error' end, 5),
+  vim.wait(400, function() return llmfe.status().phase == 'error' end, 5),
   'deadline restarted on a follow-up'
 )
 expect_error('timeout')

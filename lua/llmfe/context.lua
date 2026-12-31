@@ -1,7 +1,7 @@
 local api = vim.api
-local scope = require('ai_fe.scope')
-local Project = require('ai_fe.project')
-local retrieval = require('ai_fe.retrieval')
+local scope = require('llmfe.scope')
+local Project = require('llmfe.project')
+local retrieval = require('llmfe.retrieval')
 local M = {}
 
 local function permit(origin, plan)
@@ -62,7 +62,7 @@ local function references(config, plan, project)
   if not exclude then return nil, 'scope' end
   plan.exclude = exclude
   if plan.instruction:match('^%s*#') then
-    local spec, err = require('ai_fe.scope_parse')(plan.instruction, true)
+    local spec, err = require('llmfe.scope_parse')(plan.instruction, true)
     if not spec then return nil, err end
     plan.instruction = spec.instruction
     for _, name in ipairs(plan.references or {}) do

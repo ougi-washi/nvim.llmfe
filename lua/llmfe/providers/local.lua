@@ -1,4 +1,4 @@
-local http = require('ai_fe.providers.http')
+local http = require('llmfe.providers.http')
 local M = {}
 
 function M.new()

@@ -1,4 +1,4 @@
-local sessions = require('ai_fe.session')
+local sessions = require('llmfe.session')
 local dir = vim.fn.tempname()
 vim.fn.mkdir(dir, 'p')
 vim.env.XDG_STATE_HOME = dir
@@ -30,7 +30,7 @@ for _, provider in ipairs({ 'codex', 'opencode' }) do
 end
 
 for _, provider in ipairs({ 'codex', 'opencode' }) do
-  local a = require('ai_fe.providers.' .. provider).new()
+  local a = require('llmfe.providers.' .. provider).new()
   a.start({ root = dir, timeout = 500, command = { 'python3', '-I', '-c', 'import time;time.sleep(6)' } })
   local problem
   a.request({ id = 1 }, function(reason) problem = reason end)

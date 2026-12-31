@@ -1,5 +1,5 @@
 -- Interactive, deterministic, no provider process or project files.
-local ai = require('ai_fe')
+local llmfe = require('llmfe')
 local api = vim.api
 vim.g.mapleader = ','
 vim.cmd('set number signcolumn=yes nowrap laststatus=0 noshowmode noshowcmd noruler')
@@ -61,5 +61,5 @@ local function request(req, reply)
   reply(nil, { edits = proposals })
 end
 
-ai.setup({ provider = { request = request }, context_bytes = 0, memory = { persist = false } })
-ai.edit('simplify in this file')
+llmfe.setup({ provider = { request = request }, context_bytes = 0, memory = { persist = false } })
+llmfe.edit('simplify in this file')

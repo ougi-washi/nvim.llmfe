@@ -14,7 +14,7 @@ import time
 model = Path(sys.argv[1]).resolve(strict=True)
 adapter = sys.argv[2] if len(sys.argv) > 2 else "local"
 assert adapter in ("local", "pi")
-with tempfile.TemporaryDirectory(prefix="ai-fe-model-") as temp:
+with tempfile.TemporaryDirectory(prefix="llmfe-model-") as temp:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -24,8 +24,8 @@ with tempfile.TemporaryDirectory(prefix="ai-fe-model-") as temp:
         HOME=temp,
         LANG="C.UTF-8",
         NVIM_LOG_FILE=os.devnull,
-        AI_FE_LIVE_PROVIDER=adapter,
-        AI_FE_LIVE_URL=url,
+        LLMFE_LIVE_PROVIDER=adapter,
+        LLMFE_LIVE_URL=url,
     )
     if adapter == "pi":
         agent = Path(temp) / ".pi" / "agent"

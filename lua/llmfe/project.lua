@@ -1,7 +1,7 @@
 -- A project is a cancellable view of a single edit's read permissions.
 -- No background work between requests. Only verified source text is cached.
 local api, uv = vim.api, vim.uv
-local scope = require('ai_fe.scope')
+local scope = require('llmfe.scope')
 local Project = {}
 Project.__index = Project
 local M = {}

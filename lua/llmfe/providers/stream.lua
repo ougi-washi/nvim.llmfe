@@ -1,6 +1,6 @@
 -- Shared lifetime for line-oriented providers. Protocol drivers own framing,
 -- authentication handshakes and native cancellation/compaction semantics.
-local process = require('ai_fe.providers.process')
+local process = require('llmfe.providers.process')
 local Client = {}
 Client.__index = Client
 

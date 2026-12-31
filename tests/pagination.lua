@@ -1,4 +1,4 @@
-local ai, api = require('ai_fe'), vim.api
+local llmfe, api = require('llmfe'), vim.api
 local root = vim.fn.tempname()
 vim.fn.mkdir(root, 'p')
 local function key() return 'x' .. vim.fn.sha256(tostring(math.random()) .. root):sub(1, 12) end
@@ -23,8 +23,8 @@ local provider = {
   request = function(r, cb) responses[#responses + 1] = { vim.json.decode(r.prompt), cb } end,
 }
 local function turn(i)
-  assert(vim.wait(10000, function() return #responses == i or ai.status().phase == 'error' end, 5))
-  assert(responses[i], vim.inspect(ai.status()))
+  assert(vim.wait(10000, function() return #responses == i or llmfe.status().phase == 'error' end, 5))
+  assert(responses[i], vim.inspect(llmfe.status()))
   local data = responses[i][1]
   local bytes = 0
   for _, part in ipairs(data.context) do
@@ -44,8 +44,8 @@ local function ask(query)
   responses[i][2](nil, { queries = { query }, edits = {} })
   return turn(i + 1).results[1]
 end
-ai.setup({ provider = provider, root = root, context_bytes = 1024, memory = { persist = false } })
-ai.edit(key())
+llmfe.setup({ provider = provider, root = root, context_bytes = 1024, memory = { persist = false } })
+llmfe.edit(key())
 turn(1)
 local found = ask({ op = 'references', query = term, count = 10, offset = 10000 })
 assert(#found.items == 10 and found.items[1].line == 10001 and found.next_offset == 10010)
@@ -75,11 +75,11 @@ local newpath = key()
 file(newpath, { marker })
 assert(ask({ op = 'read', path = newpath }).items[1].text == marker)
 assert(started == 1)
-vim.cmd('AI!')
+vim.cmd('LLMFE!')
 print('ok - generated large file · search page >10k · UTF-8 range pages · new files · live buffers')
 
 local nextid = #responses + 1
-ai.edit(key())
+llmfe.edit(key())
 turn(nextid)
 local answer = responses[nextid][2]
 local original = vim.uv.fs_read
@@ -94,12 +94,12 @@ answer(nil, { edits = {}, queries = { { op = 'read', path = large }, { op = 'sea
 local concurrent = vim.wait(3000, function() return #pending >= 2 end, 5)
 vim.uv.fs_read = original
 assert(concurrent, 'independent queries must overlap')
-vim.cmd('AI!')
+vim.cmd('LLMFE!')
 for _, finish in ipairs(pending) do
   finish()
 end
 vim.wait(30)
-assert(ai.status().phase == 'idle' and #responses == nextid)
+assert(llmfe.status().phase == 'idle' and #responses == nextid)
 assert(vim.fn.getline(1) == source and not vim.bo.modified)
 print('ok - cancel concurrent reads and ignore late responses')
 vim.fn.delete(root, 'rf')

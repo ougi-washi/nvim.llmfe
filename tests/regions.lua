@@ -1,8 +1,8 @@
-local api, ai = vim.api, require('ai_fe')
+local api, llmfe = vim.api, require('llmfe')
 local root = vim.fn.tempname()
 vim.fn.mkdir(root, 'p')
 local replacement, sent
-ai.setup({
+llmfe.setup({
   context_bytes = 0,
   root = root,
   memory = { persist = false },
@@ -15,8 +15,8 @@ ai.setup({
   },
 })
 local function wait()
-  assert(vim.wait(500, function() return ai.status().phase ~= 'generating' end, 1))
-  assert(ai.status().phase == 'review', vim.inspect(ai.status()))
+  assert(vim.wait(500, function() return llmfe.status().phase ~= 'generating' end, 1))
+  assert(llmfe.status().phase == 'review', vim.inspect(llmfe.status()))
 end
 local function feed(keys) api.nvim_feedkeys(vim.keycode(keys), 'mx', false) end
 local function put(text)
@@ -35,16 +35,16 @@ local function change(before, after, keys, expected)
   api.nvim_win_set_cursor(0, { 1, 7 })
   vim.cmd('normal! v')
   api.nvim_win_set_cursor(0, { #lines, #lines[#lines] - #ending })
-  ai.edit('replace')
+  llmfe.edit('replace')
   wait()
   assert(sent == before, vim.inspect({ sent, before }))
   if keys then
-    assert(#keys == ai.status().total, vim.inspect(ai.status()))
+    assert(#keys == llmfe.status().total, vim.inspect(llmfe.status()))
     feed(table.concat(keys))
   else
-    feed(('<CR>'):rep(ai.status().total))
+    feed(('<CR>'):rep(llmfe.status().total))
   end
-  assert(ai.status().phase == 'idle', vim.inspect({ ai.status(), before, after, read() }))
+  assert(llmfe.status().phase == 'idle', vim.inspect({ llmfe.status(), before, after, read() }))
   assert(read() == 'prefix ' .. (expected or after) .. ending, vim.inspect({ before, after, read() }))
 end
 change('abc\nkeep\ndef', 'ABC\nkeep\nDEF', { '<CR>', '<BS>' }, 'ABC\nkeep\ndef')
@@ -68,7 +68,7 @@ local function sample()
   end
   return table.concat(list, '\n')
 end
-for _ = 1, tonumber(vim.env.AI_FE_CASES or '100') do
+for _ = 1, tonumber(vim.env.LLMFE_CASES or '100') do
   local a, b = sample(), sample()
   if a ~= '' and a ~= b then change(a, b) end
 end
@@ -77,7 +77,7 @@ vim.o.selection = 'inclusive'
 put('XX foo YY')
 api.nvim_win_set_cursor(0, { 1, 0 })
 replacement = 'bar'
-feed('3lvll:AI rename<CR>')
+feed('3lvll:LLMFE rename<CR>')
 wait()
 assert(sent == 'foo', vim.inspect(sent))
 feed('<CR>')

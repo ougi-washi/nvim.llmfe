@@ -141,4 +141,4 @@ function driver.compact(c, decisions)
   )
 end
 
-return { new = function() return require('ai_fe.providers.stream')(driver) end }
+return { new = function() return require('llmfe.providers.stream')(driver) end }

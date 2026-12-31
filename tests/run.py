@@ -10,9 +10,9 @@ import tempfile
 REPO = Path(__file__).resolve().parents[1]
 suites = sorted(p for p in (REPO / "tests").glob("*.lua") if p.stem not in {"demo", "live"})
 failures = []
-with tempfile.TemporaryDirectory(prefix="ai-fe-tests-") as tmp:
+with tempfile.TemporaryDirectory(prefix="llmfe-tests-") as tmp:
     wrapper = Path(tmp, "run.lua")
-    wrapper.write_text("dofile(arg[1])\nvim.wait(10)\nprint('AI_FE_DONE')\n")
+    wrapper.write_text("dofile(arg[1])\nvim.wait(10)\nprint('LLMFE_DONE')\n")
     env = dict(os.environ, HOME=tmp, NVIM_LOG_FILE=os.devnull)
     for key in ("DATA", "STATE", "CONFIG", "CACHE"):
         env[f"XDG_{key}_HOME"] = str(Path(tmp, key.lower()))
@@ -35,7 +35,7 @@ with tempfile.TemporaryDirectory(prefix="ai-fe-tests-") as tmp:
         log = (result.stdout + result.stderr).decode(errors="replace")
         if (
             result.returncode
-            or "AI_FE_DONE" not in log
+            or "LLMFE_DONE" not in log
             or re.search(r"(?:E\d{2,5}: |[Ee]rror (?:in|executing|detected)|stack traceback:)", log)
         ):
             failures.append(suite.stem)

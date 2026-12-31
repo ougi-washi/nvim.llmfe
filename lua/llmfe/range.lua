@@ -1,6 +1,6 @@
 local M = {}
 local api = vim.api
-local ns = api.nvim_create_namespace('ai_fe.anchor')
+local ns = api.nvim_create_namespace('llmfe.anchor')
 local marked = {}
 
 function M.clear()

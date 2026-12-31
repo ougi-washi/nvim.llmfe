@@ -1,4 +1,4 @@
-local ai = require('ai_fe')
+local llmfe = require('llmfe')
 local api = vim.api
 local root = vim.fn.tempname()
 vim.fn.mkdir(root .. '/a/.git', 'p')
@@ -7,7 +7,7 @@ vim.env.XDG_STATE_HOME = root .. '/state'
 vim.g.mapleader = ','
 local function keys(s) api.nvim_feedkeys(vim.keycode(s), 'mx', false) end
 local function phase(value)
-  assert(vim.wait(2000, function() return ai.status().phase == value end, 5), vim.inspect(ai.status()))
+  assert(vim.wait(2000, function() return llmfe.status().phase == value end, 5), vim.inspect(llmfe.status()))
 end
 local function file(path, lines)
   vim.fn.writefile(lines, root .. '/' .. path)
@@ -23,11 +23,11 @@ function fake.request(req, reply)
   received = vim.json.decode(req.prompt)
   cb = reply
 end
-ai.setup({ provider = fake })
+llmfe.setup({ provider = fake })
 local function prompt(instruction)
   cb = nil
-  ai.edit(instruction)
-  assert(vim.wait(1000, function() return cb ~= nil end, 5), vim.inspect(ai.status()))
+  llmfe.edit(instruction)
+  assert(vim.wait(1000, function() return cb ~= nil end, 5), vim.inspect(llmfe.status()))
 end
 local function propose(s)
   local t = received.targets[1]
@@ -54,9 +54,9 @@ prompt('change a')
 propose('updated a')
 keys('<Esc>')
 go(b)
-vim.cmd('AIForget')
+vim.cmd('LLMFEForget')
 phase('paused')
-local records = vim.fn.glob(vim.fn.stdpath('state') .. '/ai_fe/*.json', false, true)
+local records = vim.fn.glob(vim.fn.stdpath('state') .. '/llmfe/*.json', false, true)
 assert(#records == 1 and vim.endswith(records[1], vim.fn.sha256(root .. '/a') .. '.json'))
 go(a)
 keys(',a<BS>')
@@ -79,12 +79,12 @@ api.nvim_buf_set_text(a, 3, 0, 3, 0, { 'new ' })
 api.nvim_buf_set_lines(a, 4, 5, false, { 'context changed' })
 keys(',a')
 phase('review')
-assert(ai.status().stale)
+assert(llmfe.status().stale)
 prompt('refine')
 assert(received.targets[1].text == 'new FOO')
 assert(vim.json.encode(received.context):find('context changed', 1, true), vim.inspect(received))
 propose('new BAR')
-assert(not ai.status().stale)
+assert(not llmfe.status().stale)
 keys('<CR>')
 phase('idle')
 assert(vim.fn.getline(4) == 'new BAR')

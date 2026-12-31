@@ -1,6 +1,6 @@
 local M = {}
 
-local is_text = require('ai_fe.scope').is_text
+local is_text = require('llmfe.scope').is_text
 local function valid_string(s) return type(s) == 'string' and not s:find('\r', 1, true) and is_text(s) end
 
 local function decode(proposal, limit)

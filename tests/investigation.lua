@@ -1,4 +1,4 @@
-local ai, api = require('ai_fe'), vim.api
+local llmfe, api = require('llmfe'), vim.api
 local root = vim.fn.tempname()
 vim.env.XDG_STATE_HOME = root .. '/.state'
 local function id() return 'p' .. vim.fn.sha256(root .. math.random()):sub(1, 14) end
@@ -7,7 +7,7 @@ local function write(path, lines)
   assert(vim.fn.writefile(lines, root .. '/' .. path) == 0)
 end
 local function wait(phase)
-  assert(vim.wait(5000, function() return ai.status().phase == phase end, 5), vim.inspect(ai.status()))
+  assert(vim.wait(5000, function() return llmfe.status().phase == phase end, 5), vim.inspect(llmfe.status()))
 end
 local function key(k) api.nvim_feedkeys(vim.keycode(k), 'mx', false) end
 local function query(op, path, term, line, count, offset)
@@ -56,8 +56,8 @@ local provider = {
   end,
 }
 local function turn(i)
-  assert(vim.wait(4500, function() return submitted[i] ~= nil or ai.status().phase == 'error' end, 5))
-  assert(submitted[i], vim.inspect(ai.status()))
+  assert(vim.wait(4500, function() return submitted[i] ~= nil or llmfe.status().phase == 'error' end, 5))
+  assert(submitted[i], vim.inspect(llmfe.status()))
   local p = submitted[i].p
   assert(#p.targets == 1 and p.targets[1].text == source and p.targets[1].id == 'file_1')
   assert(submitted[i].schema.properties.queries)
@@ -66,8 +66,8 @@ end
 local function answer(i, ...)
   submitted[i].done(nil, vim.json.encode({ edits = {}, queries = { ... } }), 'test-session')
 end
-ai.setup({ provider = provider, root = root })
-ai.edit(id())
+llmfe.setup({ provider = provider, root = root })
+llmfe.edit(id())
 local tick = vim.b.changedtick
 local first = turn(1)
 assert(not vim.json.encode(first.context):find(hidden, 1, true))
@@ -86,15 +86,15 @@ assert(fourth.results[2].items[1].text:find(hidden, 1, true))
 submitted[4].done(nil, edit(hidden))
 wait('review')
 assert(vim.b.changedtick == tick and launches == 1 and calls == 4)
-assert(vim.fn.exists(':AIContext') == 2)
-local report = vim.api.nvim_exec2('AIContext', { output = true }).output
+assert(vim.fn.exists(':LLMFEContext') == 2)
+local report = vim.api.nvim_exec2('LLMFEContext', { output = true }).output
 assert(report:find(dependency, 1, true) and not report:find(hidden, 1, true))
 assert(vim.b.changedtick == tick)
 local updated = id()
 lines[203] = updated
 write(dependency, lines)
 write(alternate, { id() })
-ai.edit(id())
+llmfe.edit(id())
 local refined = turn(5)
 assert(refined.previous == hidden and vim.json.encode(refined.context):find(updated, 1, true))
 assert(not vim.json.encode(refined.context):find(hidden, 1, true))
@@ -102,14 +102,14 @@ answer(5, query('read', alternate))
 assert(turn(6).results[1].items[1].path == alternate)
 submitted[6].done(nil, edit(updated))
 wait('review')
-assert(ai.status().variants == 2 and launches == 1)
-assert(vim.json.encode(ai.context()):find(alternate, 1, true))
+assert(llmfe.status().variants == 2 and launches == 1)
+assert(vim.json.encode(llmfe.context()):find(alternate, 1, true))
 key('<Tab>')
-assert(not vim.json.encode(ai.context()):find(alternate, 1, true), 'wrong alternative context')
+assert(not vim.json.encode(llmfe.context()):find(alternate, 1, true), 'wrong alternative context')
 key('<CR>')
 wait('idle')
-assert(vim.wait(1000, function() return compact == 1 and not ai.status().compacting end, 5))
-assert(not ai.status().warning)
+assert(vim.wait(1000, function() return compact == 1 and not llmfe.status().compacting end, 5))
+assert(not llmfe.status().warning)
 assert(vim.fn.getline(2) == hidden and vim.fn.readfile(root .. '/' .. target)[2] == source)
 assert(vim.fn.getline(1) == 'left' and vim.fn.getline(3) == 'right')
 key('u')
@@ -117,22 +117,22 @@ assert(vim.fn.getline(2) == source)
 print(
   'ok - six query operations · parallel batch · dedup · refreshed refinement · review · compact · undo'
 )
-local memory_path = vim.fn.stdpath('state') .. '/ai_fe/' .. vim.fn.sha256(root) .. '.json'
+local memory_path = vim.fn.stdpath('state') .. '/llmfe/' .. vim.fn.sha256(root) .. '.json'
 local record = vim.json.decode(table.concat(vim.fn.readfile(memory_path)))
 assert(record.version == 2 and #record.decisions == 1)
 assert(vim.json.encode(record.decisions[1].references):find(dependency, 1, true))
 assert(not vim.json.encode(record):find(alternate, 1, true))
-ai.setup({ provider = provider, root = root })
-ai.edit(id())
+llmfe.setup({ provider = provider, root = root })
+llmfe.edit(id())
 local restored = turn(7)
 assert(resumed == 'test-session' and vim.json.encode(restored.context):find(updated, 1, true))
-vim.cmd('AI!')
+vim.cmd('LLMFE!')
 record.version = 1
 vim.fn.writefile({ vim.json.encode(record) }, memory_path)
-ai.setup({ provider = provider, root = root })
-ai.edit(id())
+llmfe.setup({ provider = provider, root = root })
+llmfe.edit(id())
 assert(#turn(8).decisions == 1 and resumed == nil, 'obsolete provider session resumed')
-vim.cmd('AIForget')
-assert(#ai.context() == 0 and not vim.uv.fs_stat(memory_path))
+vim.cmd('LLMFEForget')
+assert(#llmfe.context() == 0 and not vim.uv.fs_stat(memory_path))
 print('ok - restore dependencies · discard obsolete sessions · forget')
 vim.fn.delete(root, 'rf')

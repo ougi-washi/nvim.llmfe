@@ -1,6 +1,6 @@
 -- This is the only query surface exposed to a provider. All paths are
 -- relative to an existing, filtered inventory. No paths are command arguments.
-local scope = require('ai_fe.scope')
+local scope = require('llmfe.scope')
 local M = {}
 local operations = { list = true, find = true, read = true, expand = true, search = true, references = true }
 local fields = { op = true, path = true, query = true, line = true, count = true, offset = true }

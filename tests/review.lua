@@ -1,4 +1,4 @@
-local ai = require('ai_fe')
+local llmfe = require('llmfe')
 local api = vim.api
 local root = vim.fn.tempname()
 vim.fn.mkdir(root, 'p')
@@ -7,7 +7,7 @@ vim.fn.writefile({ 'begin', 'return name', 'end' }, root .. '/example.lua')
 vim.cmd.edit(root .. '/example.lua')
 local function feed(keys) api.nvim_feedkeys(vim.keycode(keys), 'mx', false) end
 local function wait_for(phase)
-  assert(vim.wait(1500, function() return ai.status().phase == phase end, 5), vim.inspect(ai.status()))
+  assert(vim.wait(1500, function() return llmfe.status().phase == phase end, 5), vim.inspect(llmfe.status()))
 end
 
 local provider = {}
@@ -16,10 +16,10 @@ function provider.request(request, cb)
   assert(target.text == 'return name', vim.inspect(target))
   cb(nil, { edits = { { target = target.id, before = 'name', after = 'id' } } })
 end
-ai.setup({ root = root, provider = provider, context_bytes = 0, memory = { persist = false } })
+llmfe.setup({ root = root, provider = provider, context_bytes = 0, memory = { persist = false } })
 api.nvim_win_set_cursor(0, { 2, 0 })
 local tick = vim.b.changedtick
-vim.cmd('AI rename')
+vim.cmd('LLMFE rename')
 wait_for('review')
 assert(vim.b.changedtick == tick)
 assert(vim.fn.winnr('$') == 1)
@@ -28,7 +28,7 @@ assert(vim.fn.getline(2) == 'return id', vim.fn.getline(2))
 assert(vim.fn.readfile(root .. '/example.lua')[2] == 'return name')
 feed('u')
 assert(vim.fn.getline(2) == 'return name')
-assert(ai.status().phase == 'idle')
+assert(llmfe.status().phase == 'idle')
 print('ok - inline review')
 
 -- Page navigation is optional, even when the whole proposal is a deletion.
@@ -43,9 +43,9 @@ function provider.request(req, cb)
   cb(nil, { edits = { { target = target.id, before = target.text, after = '' } } })
 end
 local function deletion()
-  vim.cmd('2,' .. (#lines - 1) .. 'AI delete')
+  vim.cmd('2,' .. (#lines - 1) .. 'LLMFE delete')
   wait_for('review')
-  assert(ai.status().total == 1)
+  assert(llmfe.status().total == 1)
   assert(vim.fn.maparg('<PageDown>', 'n', false, true).callback)
 end
 deletion()
@@ -68,8 +68,8 @@ function provider.request(req, cb)
   cb(nil, { edits = {} })
 end
 api.nvim_buf_set_lines(0, 0, -1, false, { 'bad\255char' })
-vim.cmd('AI refuse')
+vim.cmd('LLMFE refuse')
 wait_for('error')
-assert(ai.status().error == 'binary' and calls == 0)
+assert(llmfe.status().error == 'binary' and calls == 0)
 print('ok - binary selection blocked')
 vim.fn.delete(root, 'rf')

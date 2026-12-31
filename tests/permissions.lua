@@ -1,4 +1,4 @@
-local ai, api = require('ai_fe'), vim.api
+local llmfe, api = require('llmfe'), vim.api
 local root = vim.fn.tempname()
 vim.env.XDG_STATE_HOME = root .. '/state'
 local function id() return 'p' .. vim.fn.sha256(root .. math.random()):sub(1, 16) end
@@ -21,6 +21,7 @@ assert(vim.uv.fs_symlink(root .. '/a', root .. '/' .. alias))
 write(binary, { hit, marker .. '\nabc' })
 write(id(), { hit, marker .. '\2' })
 write(inline, { hit, 'api_key = "' .. marker .. '"' })
+write('state/nvim/llmfe/other.json', { hit, marker })
 write('state/nvim/ai_fe/other.json', { hit, marker })
 vim.cmd.edit(root .. '/' .. main)
 local dirty = vim.fn.bufadd(root .. '/' .. ignored)
@@ -37,23 +38,23 @@ local provider = {
     pending[calls] = { raw = request.prompt, p = vim.json.decode(request.prompt), cb = cb }
   end,
 }
-ai.setup({ root = root, provider = provider, exclude = { private }, memory = { persist = false } })
+llmfe.setup({ root = root, provider = provider, exclude = { private }, memory = { persist = false } })
 local function get(i)
   assert(
-    vim.wait(3500, function() return pending[i] or ai.status().phase == 'error' end, 5),
-    vim.inspect(ai.status())
+    vim.wait(3500, function() return pending[i] or llmfe.status().phase == 'error' end, 5),
+    vim.inspect(llmfe.status())
   )
-  local turn = assert(pending[i], ai.status().error)
+  local turn = assert(pending[i], llmfe.status().error)
   assert(not turn.raw:find(marker, 1, true), 'forbidden source in prompt')
   assert(#turn.p.targets == 1 and turn.p.targets[1].path == main)
   return turn
 end
 local function fail(err)
-  assert(vim.wait(1500, function() return ai.status().phase == 'error' end, 5))
-  assert(ai.status().error == err, vim.inspect(ai.status()))
+  assert(vim.wait(1500, function() return llmfe.status().phase == 'error' end, 5))
+  assert(llmfe.status().error == err, vim.inspect(llmfe.status()))
   assert(not vim.bo.modified and vim.fn.getline(1) == hit)
 end
-local function edit() ai.edit('!' .. traversal .. ' ' .. id()) end
+local function edit() llmfe.edit('!' .. traversal .. ' ' .. id()) end
 edit()
 local q = {
   { op = 'list' },
@@ -114,14 +115,14 @@ write(allowed, { marker })
 t.cb(nil, { queries = { { op = 'read', path = allowed } }, edits = {} })
 fail('context')
 assert(calls == i, 'policy changed, must discard all previous evidence')
-vim.cmd('AI!')
+vim.cmd('LLMFE!')
 print('ok - permission changes between turns')
 local dirty_rules = vim.fn.bufadd(root .. '/.ignore')
 vim.fn.bufload(dirty_rules)
 api.nvim_buf_set_lines(dirty_rules, 0, -1, false, { main })
 for _, budget in ipairs({ 0, 32768 }) do
-  ai.setup({ root = root, provider = provider, context_bytes = budget, memory = { persist = false } })
-  ai.edit(id())
+  llmfe.setup({ root = root, provider = provider, context_bytes = budget, memory = { persist = false } })
+  llmfe.edit(id())
   fail('excluded')
   assert(calls == i)
 end

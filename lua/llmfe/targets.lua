@@ -1,6 +1,6 @@
 local api = vim.api
-local scope = require('ai_fe.scope')
-local range = require('ai_fe.range')
+local scope = require('llmfe.scope')
+local range = require('llmfe.range')
 local M = {}
 
 local function allowed(plan, t)

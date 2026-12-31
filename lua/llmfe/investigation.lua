@@ -1,6 +1,6 @@
-local collect = require('ai_fe.context').collect
-local lookup = require('ai_fe.lookup')
-local prompt = require('ai_fe.prompt')
+local collect = require('llmfe.context').collect
+local lookup = require('llmfe.lookup')
+local prompt = require('llmfe.prompt')
 local M = {}
 
 -- A directory listing or a search hit in an unrelated file cannot satisfy a

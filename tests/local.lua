@@ -1,4 +1,4 @@
-local adapter = require('ai_fe.providers.local').new()
+local adapter = require('llmfe.providers.local').new()
 adapter.start({ url = 'http://example.com/v1', timeout = 500 })
 local problem
 adapter.request({ id = 1 }, function(err) problem = err end)

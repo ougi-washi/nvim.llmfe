@@ -1,4 +1,4 @@
-local range = require('ai_fe.range')
+local range = require('llmfe.range')
 local api = vim.api
 local buf = api.nvim_get_current_buf()
 api.nvim_buf_set_lines(buf, 0, -1, false, { 'αβ東abc', '\tindented', '', 'tail' })

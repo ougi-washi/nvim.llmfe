@@ -1,5 +1,5 @@
 local M = {}
-local memory = require('ai_fe.memory')
+local memory = require('llmfe.memory')
 local Session = {}
 Session.__index = Session
 
@@ -42,7 +42,7 @@ local function adapter(config)
   if custom then return custom end
   local builtins = { codex = true, opencode = true, claude = true, pi = true, acp = true, ['local'] = true }
   if not builtins[config.provider] then return nil, 'provider' end
-  return require('ai_fe.providers.' .. config.provider).new()
+  return require('llmfe.providers.' .. config.provider).new()
 end
 
 local function call(fn, ...)

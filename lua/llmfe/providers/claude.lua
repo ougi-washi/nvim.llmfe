@@ -142,4 +142,4 @@ function driver.compact(c, decisions)
   user(c, '/compact Keep edit constraints and actual decisions. ' .. decisions)
 end
 
-return { new = function() return require('ai_fe.providers.stream')(driver) end }
+return { new = function() return require('llmfe.providers.stream')(driver) end }

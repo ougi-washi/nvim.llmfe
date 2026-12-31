@@ -1,5 +1,5 @@
 local api, fn = vim.api, vim.fn
-local view = require('ai_fe.view').new()
+local view = require('llmfe.view').new()
 vim.cmd('set number relativenumber signcolumn=yes nowrap tabstop=4 scrolloff=8 hidden')
 local buf, win = api.nvim_get_current_buf(), api.nvim_get_current_win()
 local source = {}

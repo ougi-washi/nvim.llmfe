@@ -1,4 +1,4 @@
-local ai, api = require('ai_fe'), vim.api
+local llmfe, api = require('llmfe'), vim.api
 local lines = { 'a', 'stay 1', 'b', 'stay 2', 'c', 'stay 3', 'd' }
 api.nvim_buf_set_lines(0, 0, -1, true, lines)
 local function feed(keys) api.nvim_feedkeys(vim.keycode(keys), 'mx', false) end
@@ -22,9 +22,9 @@ local fake = {
     })
   end,
 }
-ai.setup({ key = ',a', provider = fake, context_bytes = 0, memory = { persist = false } })
-vim.cmd('AI uppercase in this file')
-assert(vim.wait(1000, function() return ai.status().phase == 'review' end, 5))
+llmfe.setup({ key = ',a', provider = fake, context_bytes = 0, memory = { persist = false } })
+vim.cmd('LLMFE uppercase in this file')
+assert(vim.wait(1000, function() return llmfe.status().phase == 'review' end, 5))
 local original = dots()
 assert(original[3] and original[5] and original[7])
 feed('<CR>')
@@ -38,5 +38,5 @@ feed('<BS>')
 assert(not dots()[7] and dots()[9])
 feed('<CR><BS>')
 assert(not next(dots()))
-assert(ai.status().phase == 'idle')
+assert(llmfe.status().phase == 'idle')
 print('ok - pending markers move with edits and clear on pause and finish')

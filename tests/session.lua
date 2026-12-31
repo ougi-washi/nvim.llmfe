@@ -1,4 +1,4 @@
-local sessions = require('ai_fe.session')
+local sessions = require('llmfe.session')
 local root = vim.fn.tempname()
 vim.fn.mkdir(root, 'p')
 local started, cancelled, completed = 0, 0, 0

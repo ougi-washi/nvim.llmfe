@@ -1,10 +1,10 @@
-local api, ai = vim.api, require('ai_fe')
+local api, llmfe = vim.api, require('llmfe')
 local source = 'call(only_this, untouched)'
 api.nvim_buf_set_lines(0, 0, -1, false, { source })
 vim.g.mapleader = ','
 local function feed(keys) api.nvim_feedkeys(vim.keycode(keys), 'mx', false) end
 local function phase(name)
-  assert(vim.wait(1200, function() return ai.status().phase == name end, 5), vim.inspect(ai.status()))
+  assert(vim.wait(1200, function() return llmfe.status().phase == name end, 5), vim.inspect(llmfe.status()))
 end
 local calls = {}
 local fake = {
@@ -15,7 +15,7 @@ local fake = {
     cb(nil, { edits = { { target = t.id, before = t.text, after = 'renamed' } } })
   end,
 }
-ai.setup({ provider = fake, context_bytes = 0, memory = { persist = false } })
+llmfe.setup({ provider = fake, context_bytes = 0, memory = { persist = false } })
 local before = vim.fn.undotree().seq_cur
 feed('gg0f(lve,arename<CR>')
 phase('error')

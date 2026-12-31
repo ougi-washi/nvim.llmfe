@@ -185,11 +185,11 @@ class FakeAPI(BaseHTTPRequestHandler):
 
 
 def test(name):
-    binary = shutil.which(os.getenv("AI_FE_" + name.upper() + "_BIN", "gemini" if name == "acp" else name))
+    binary = shutil.which(os.getenv("LLMFE_" + name.upper() + "_BIN", "gemini" if name == "acp" else name))
     if not binary:
         raise SystemExit(f"missing {name}")
     with (
-        tempfile.TemporaryDirectory(prefix="ai-fe-native-") as root,
+        tempfile.TemporaryDirectory(prefix="llmfe-native-") as root,
         ThreadingHTTPServer(("127.0.0.1", 0), FakeAPI) as server,
     ):
         source, path, value = [secrets.token_hex(10) for _ in range(3)]
@@ -226,8 +226,8 @@ def test(name):
         }
         for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
             env[key] = "http://127.0.0.1:1"
-        if os.getenv("AI_FE_NATIVE_DEFAULTS"):
-            env["AI_FE_NATIVE_DEFAULTS"] = "1"
+        if os.getenv("LLMFE_NATIVE_DEFAULTS"):
+            env["LLMFE_NATIVE_DEFAULTS"] = "1"
         if name == "codex":
             server.route = "/v1/responses"
             Path(root, "config.toml").write_text(
@@ -273,7 +273,7 @@ def test(name):
             config = Path(root, ".gemini", "settings.json")
             config.parent.mkdir(parents=True)
             settings = {"security": {"auth": {"selectedType": "gemini-api-key"}}}
-            if env.get("AI_FE_NATIVE_DEFAULTS"):
+            if env.get("LLMFE_NATIVE_DEFAULTS"):
                 settings["model"] = {"name": "gemini-2.5-flash"}
             config.write_text(json.dumps(settings))
         elif name == "claude":
@@ -324,7 +324,7 @@ def test(name):
             name,
             server.instructions,
         )
-        if name == "codex" and not env.get("AI_FE_NATIVE_DEFAULTS"):
+        if name == "codex" and not env.get("LLMFE_NATIVE_DEFAULTS"):
             assert server.tiers and set(server.tiers) == {"priority"}, server.tiers
         fresh = 2 if name == "acp" else 1
         assert server.projects[-fresh:] == [(False, False)] * fresh, server.projects

@@ -1,5 +1,5 @@
-local process = require('ai_fe.providers.process')
-local http = require('ai_fe.providers.http')
+local process = require('llmfe.providers.process')
+local http = require('llmfe.providers.http')
 local tmp = vim.fn.tempname()
 vim.env.XDG_STATE_HOME = tmp
 local fixture = vim.fn.fnamemodify('tests/rpc_fixture.py', ':p')
@@ -30,13 +30,13 @@ assert(vim.wait(2000, function() return #received == 2 end, 5))
 assert(received[1].value == long and received[2].value == 'two')
 echo:stop()
 assert(not echo:alive() and not echo:send({}))
-assert(not process.spawn({ '/nonexistent/ai_fe' }))
+assert(not process.spawn({ '/nonexistent/llmfe' }))
 assert(await(function(cb) assert(process.spawn(command('malformed'), { on_error = cb })) end) == 'json')
 print('ok - NDJSON split UTF-8, framing failure + shutdown')
 
 local function adapter(name, opts)
   opts = opts or {}
-  local a = require('ai_fe.providers.' .. name).new()
+  local a = require('llmfe.providers.' .. name).new()
   local settings = {
     root = tmp .. '/project',
     timeout = 1500,

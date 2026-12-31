@@ -1,4 +1,4 @@
-local patch = require('ai_fe.patch')
+local patch = require('llmfe.patch')
 local target = { id = 'file_1', text = 'a\nb\nc\nd\ne', linewise = true }
 local hunks = assert(patch.build({ target }, {
   edits = {

@@ -23,7 +23,7 @@ end
 function driver.command(c)
   local args = vim.deepcopy(c.config.command or { 'gemini', '--acp' })
   if vim.fs.basename(args[1]) ~= 'gemini' or #args ~= 2 or args[2] ~= '--acp' then return nil, 'isolation' end
-  local policy = vim.api.nvim_get_runtime_file('lua/ai_fe/providers/gemini.toml', false)[1]
+  local policy = vim.api.nvim_get_runtime_file('lua/llmfe/providers/gemini.toml', false)[1]
   if not policy or policy:find(',', 1, true) then return nil, 'policy' end
   c.cwd = workspace(c)
   if not c.cwd then return nil, 'workspace' end
@@ -33,7 +33,7 @@ function driver.command(c)
     '--extensions',
     'none',
     '--allowed-mcp-server-names',
-    '__ai_fe_none__',
+    '__llmfe_none__',
   })
   return args
 end
@@ -67,7 +67,9 @@ end
 -- Gemini can replay a different conversation when two session filenames
 -- share an eight-character prefix. Bind the replay to the entire ID and
 -- project, and check the first user message before sending the next edit.
-local function tag(c, id) return '\n[ai_fe ' .. vim.fn.sha256(c.config.root .. '\n' .. id):sub(1, 32) .. ']\n' end
+local function tag(c, id, name)
+  return '\n[' .. (name or 'llmfe') .. ' ' .. vim.fn.sha256(c.config.root .. '\n' .. id):sub(1, 32) .. ']\n'
+end
 
 local function missing(err)
   local details = type(err.data) == 'table' and err.data.details or ''
@@ -104,7 +106,7 @@ function driver.initialize(c)
   c.state.pending, c.state.sessions = {}, {}
   rpc(c, 'initialize', {
     protocolVersion = 1,
-    clientInfo = { name = 'ai_fe', version = '0.1.0' },
+    clientInfo = { name = 'llmfe', version = '0.1.0' },
     clientCapabilities = vim.empty_dict(),
   }, function(info, err)
     if err or info.protocolVersion ~= 1 or not info.agentInfo or info.agentInfo.name ~= 'gemini-cli' then
@@ -116,7 +118,7 @@ function driver.initialize(c)
 end
 
 function driver.activate(c)
-  c.cwd = require('ai_fe.providers.process').workspace(c.config.root)
+  c.cwd = require('llmfe.providers.process').workspace(c.config.root)
   if c.cwd then c.cwd = workspace(c) end
   if not c.cwd then return c:disconnect('workspace') end
   if c.id and c.state.sessions[c.cwd] == c.id then return c:submit() end
@@ -139,8 +141,10 @@ function driver.message(c, msg)
     local update = msg.params.update
     if update.sessionUpdate == 'tool_call' then return c:disconnect('permission') end
     if c.state.loading and c.state.verified == nil and update.sessionUpdate == 'user_message_chunk' then
-      c.state.verified = update.content.type == 'text'
-        and update.content.text:find(tag(c, c.state.loading), 1, true) ~= nil
+      local text = update.content.type == 'text' and update.content.text
+      c.state.verified = type(text) == 'string'
+        and (text:find(tag(c, c.state.loading), 1, true) ~= nil
+          or text:find(tag(c, c.state.loading, require('llmfe.state').legacy), 1, true) ~= nil)
     end
     if not c.job.pieces then return end
     if update.sessionUpdate == 'agent_message_chunk' and update.content.type == 'text' then
@@ -170,4 +174,4 @@ function driver.cancel(c)
   c:send({ jsonrpc = '2.0', method = 'session/cancel', params = { sessionId = c.id } })
 end
 
-return { new = function() return require('ai_fe.providers.stream')(driver) end }
+return { new = function() return require('llmfe.providers.stream')(driver) end }

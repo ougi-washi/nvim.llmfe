@@ -1,11 +1,11 @@
 local api = vim.api
-local scope = require('ai_fe.scope')
-local range = require('ai_fe.range')
-local targets = require('ai_fe.targets')
-local patch = require('ai_fe.patch')
-local investigation = require('ai_fe.investigation')
-local project = require('ai_fe.project')
-local Editor = require('ai_fe.review')
+local scope = require('llmfe.scope')
+local range = require('llmfe.range')
+local targets = require('llmfe.targets')
+local patch = require('llmfe.patch')
+local investigation = require('llmfe.investigation')
+local project = require('llmfe.project')
+local Editor = require('llmfe.review')
 Editor.__index = Editor
 
 local function input(label, default)
@@ -23,11 +23,11 @@ function Editor.new(config)
     config = config,
     phase = 'idle',
     serial = 0,
-    view = require('ai_fe.view').new(),
-    session = require('ai_fe.session').new(config),
+    view = require('llmfe.view').new(),
+    session = require('llmfe.session').new(config),
     reports = {},
   }, Editor)
-  local group = api.nvim_create_augroup('AiFe', { clear = true })
+  local group = api.nvim_create_augroup('Llmfe', { clear = true })
   local function on(events, fn)
     api.nvim_create_autocmd(events, { group = group, callback = function() fn(self) end })
   end
