@@ -52,7 +52,8 @@ end
 
 function M:wait_at_cursor()
   self.phase, self.away, self.focus = 'generating', false, { here() }
-  self.view:status(self.focus[2], self.focus[3], '◌')
+  local buf, row = self:location()
+  self.view:progress(buf, row, 'generating')
 end
 
 function M:display(issue)

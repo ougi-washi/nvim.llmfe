@@ -134,7 +134,7 @@ function Editor:collect(origin, plan, revision)
   local function progress(stage, refs)
     if self.serial ~= serial then return end
     self:report(plan.root, refs)
-    local msg = '◌ ' .. stage
+    local msg = stage
     if stage == 'generating' and #refs > 0 then
       local files = {}
       for _, ref in ipairs(refs) do
@@ -143,7 +143,7 @@ function Editor:collect(origin, plan, revision)
       msg = msg .. ' · ' .. vim.tbl_count(files)
     end
     local buf, row = self:location()
-    self.view:status(buf, row, msg)
+    self.view:progress(buf, row, msg)
   end
   self.cancel_io = investigation.start(
     self.config,

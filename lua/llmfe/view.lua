@@ -3,6 +3,62 @@ local text = require('llmfe.view_text')
 local View = {}
 View.__index = View
 
+-- All pending edits share one clock. Each extmark follows its own source.
+local active = {}
+local timer
+local frames = { '⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏' }
+local frame = 1
+
+local function progress_color()
+  local dark = vim.o.background == 'dark'
+  local base = api.nvim_get_hl(0, { name = 'Normal', link = false }).bg or (dark and 0x14161b or 0xf5f5f5)
+  local tint = api.nvim_get_hl(0, { name = 'DiagnosticInfo', link = false }).fg or 0x539bf5
+  local bg = 0
+  for _, unit in ipairs({ 1, 256, 65536 }) do
+    local a, b = math.floor(base / unit) % 256, math.floor(tint / unit) % 256
+    bg = bg + math.floor((5 * a + b) / 6) * unit
+  end
+  api.nvim_set_hl(0, 'LlmfeProgress', { default = true, bg = bg, ctermbg = dark and 236 or 254 })
+end
+
+local function stop_progress(self)
+  active[self] = nil
+  if timer and not next(active) then
+    fn.timer_stop(timer)
+    timer = nil
+  end
+end
+
+local function draw_progress(self, row)
+  local item = active[self]
+  local glyph = frames[frame]
+  local prefix = item.inline and '  ' .. glyph .. ' ' or '  '
+  row = math.max(0, math.min(row, api.nvim_buf_line_count(self.buf) - 1))
+  api.nvim_buf_set_extmark(self.buf, self.ns, row, 0, {
+    id = 1,
+    line_hl_group = 'LlmfeProgress',
+    sign_text = glyph,
+    sign_hl_group = 'DiagnosticInfo',
+    virt_text = { { prefix .. item.message, 'DiagnosticInfo' } },
+    virt_text_pos = 'eol',
+    hl_mode = 'combine',
+    priority = 60,
+  })
+end
+
+local function animate()
+  frame = frame % #frames + 1
+  for self in pairs(active) do
+    local buf = self.buf
+    local row = api.nvim_buf_is_loaded(buf) and api.nvim_buf_get_extmark_by_id(buf, self.ns, 1, {})[1]
+    if row then
+      draw_progress(self, row)
+    else
+      stop_progress(self)
+    end
+  end
+end
+
 function View.new()
   return setmetatable({
     ns = api.nvim_create_namespace(''),
@@ -71,6 +127,7 @@ local function pending_signs(self, o, limit)
 end
 
 function View:clear(keep_signs)
+  stop_progress(self)
   if not keep_signs then clear_signs(self) end
   local buf, maps = self.buf, self.maps
   local win = self.opts and self.opts.win
@@ -104,6 +161,20 @@ function View:clear(keep_signs)
 end
 
 local function mark(self, row, col, opts) api.nvim_buf_set_extmark(self.buf, self.ns, row, col, opts) end
+
+function View:progress(buf, row, message)
+  if not api.nvim_buf_is_loaded(buf) then return self:clear() end
+  if not active[self] or self.buf ~= buf then
+    self:clear()
+    self.buf = buf
+    api.nvim__ns_set(self.ns, { wins = {} })
+    progress_color()
+    active[self] = { inline = vim.wo.signcolumn == 'no' }
+  end
+  active[self].message = message
+  draw_progress(self, row)
+  if not timer then timer = fn.timer_start(90, animate, { ['repeat'] = -1 }) end
+end
 
 function View:status(buf, row, message, hl)
   self:clear()

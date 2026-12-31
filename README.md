@@ -90,7 +90,7 @@ preview / reject    extmarks only
 ## Parallel edits
 
 ```text
-   12   …                 ◌ generating
+⠹  12   …  generating
    36   …                 ● 2             ,a ↻
 -  58   …
 +       …
@@ -105,6 +105,7 @@ preview / reject    extmarks only
 
 ```text
 requests    no plugin cap · provider capacity and rate limits apply
+running     ⠋ ⠙ ⠹ ⠸   rotating sign · tinted line · LlmfeProgress
 review      one expanded change · background replies stay inline
 memory      shared project decisions · primary session saved for restart
 conflict    unrelated changes move anchors · overlapping edits rechecked
@@ -115,11 +116,11 @@ conflict    unrelated changes move anchors · overlapping edits rechecked
 ```text
 ,a  →  ❯ instruction  ↵
           │
-       ◌ searching     selection + instruction + previous references
+       ⠋ searching     selection + instruction + previous references
           │
-       ◌ generating ◄─────────────────────────┐
+       ⠙ generating ◄─────────────────────────┐
           │                                  │
-          ├─ missing context → ◌ reading ────┘
+          ├─ missing context → ⠹ reading ────┘
           │                    same session
           ▼
        inline diff  →  ↵ ✓ / ⌫ ✗
