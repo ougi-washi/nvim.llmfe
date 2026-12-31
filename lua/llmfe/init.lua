@@ -7,6 +7,7 @@ local defaults = {
   timeout = 120000,
   exclude = { '**/vendor/**', '**/generated/**', '**/.env*' },
   memory = { persist = true, compact = 'after_review' },
+  review = { independent = 'auto', max_corrections = 2, max_rounds = 20 },
   context_bytes = 32768,
   max_files = 50,
   max_bytes = 262144,
@@ -32,6 +33,15 @@ local function validate(opts)
   check('exclude', strings(opts.exclude))
   check('memory.persist', type(opts.memory.persist) == 'boolean')
   check('memory.compact', opts.memory.compact == false or opts.memory.compact == 'after_review')
+  check('semantic', opts.semantic == nil or type(opts.semantic) == 'function')
+  check('review.independent', opts.review.independent == false
+    or vim.tbl_contains({ 'auto', 'always', 'required' }, opts.review.independent))
+  for _, field in ipairs({ 'max_corrections', 'max_rounds' }) do
+    local value = opts.review[field]
+    check('review.' .. field, type(value) == 'number' and value % 1 == 0
+      and value >= (field == 'max_rounds' and 1 or 0) and value <= 128)
+  end
+  require('llmfe.verify').check(opts.verification)
   for _, name in ipairs({ 'instructions', 'conventions' }) do
     local value = opts.memory[name]
     check('memory.' .. name, value == nil or type(value) == 'string' or strings(value))
@@ -43,6 +53,7 @@ function M.setup(options)
   options = options or {}
   local opts = vim.tbl_extend('force', defaults, options)
   opts.memory = vim.tbl_extend('force', defaults.memory, options.memory or {})
+  opts.review = vim.tbl_extend('force', defaults.review, options.review or {})
   validate(opts)
   if editor then editor:close() end
   if mapping then
@@ -90,10 +101,41 @@ function M.setup(options)
   vim.api.nvim_create_user_command('LLMFEContext', function()
     local rows = {}
     for _, ref in ipairs(M.context()) do
-      rows[#rows + 1] = ('%s  %d–%d'):format(ref.path, ref.line, ref.last)
+      rows[#rows + 1] = ('%s  %d–%d  %s'):format(ref.path, ref.line, ref.last, ref.relation or '')
     end
     vim.api.nvim_echo({ { #rows > 0 and table.concat(rows, '\n') or '∅' } }, false, {})
   end, { desc = 'Retrieved project ranges' })
+  vim.api.nvim_create_user_command('LLMFEReport', function()
+    local rows = require('llmfe.report').lines(M.report())
+    vim.api.nvim_echo({ { table.concat(rows, '\n') } }, false, {})
+  end, { desc = 'Inspect evidence and verification' })
+  vim.api.nvim_create_user_command('LLMFERollback', function()
+    local ok, reason = M.rollback()
+    vim.api.nvim_echo({ { ok and '↶ ✓' or '! ' .. reason, ok and 'DiagnosticOk' or 'DiagnosticWarn' } }, false, {})
+  end, { desc = 'Undo the last reviewed group in memory' })
+end
+
+function M.report()
+  if not editor then return {} end
+  local root = require('llmfe.scope').root(vim.api.nvim_get_current_buf(), editor.config)
+  local edit = editor:current()
+  local h = edit.phase == 'review' and edit.hunks and edit.hunks[edit.index]
+  local live = edit.origin and edit.origin.root == root
+  local variant = h and h.evidence[h.variant].report
+  return vim.deepcopy(live and (variant or edit.inspection) or editor.inspections[root] or {})
+end
+
+function M.rollback()
+  if not editor then return nil, 'empty' end
+  local root = require('llmfe.scope').root(vim.api.nvim_get_current_buf(), editor.config)
+  local undo = editor.rollbacks[root]
+  if not undo then return nil, 'empty' end
+  local ok, err = undo()
+  if ok then
+    editor.rollbacks[root] = nil
+    editor:refresh()
+  end
+  return ok, err
 end
 
 function M.context()
@@ -118,6 +160,7 @@ function M.status()
     phase = edit.phase,
     running = running,
     ready = ready,
+    checking = vim.tbl_count(editor.checks),
     index = edit.index,
     total = edit.hunks and #edit.hunks or 0,
     key = editor.config.key_hint,
@@ -125,8 +168,10 @@ function M.status()
     variants = h and #h.variants,
     stale = edit.stale,
     error = edit.issue,
-    warning = edit.session.warning or editor.group.primary.warning,
+    warning = editor.failure and editor.failure.reason or edit.session.warning or editor.group.primary.warning,
     compacting = compacting,
+    stage = edit.inspection and edit.inspection.stage,
+    approval = edit.approval ~= nil,
   }
 end
 

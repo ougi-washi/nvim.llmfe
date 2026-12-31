@@ -2,7 +2,11 @@
 local llmfe = require('llmfe')
 local root = vim.fn.tempname()
 vim.fn.mkdir(root, 'p')
-local function id() return 'x' .. vim.fn.sha256(root .. math.random()):sub(1, 10) end
+local seq = 0
+local function id()
+  seq = seq + 1
+  return 'x' .. vim.fn.sha256('llmfe-generated-' .. seq):sub(1, 10)
+end
 local main, one, two, three = id(), id(), id(), id()
 vim.fn.writefile({ one }, root .. '/' .. main)
 vim.fn.writefile({ two }, root .. '/' .. one)
@@ -26,6 +30,11 @@ local function run(path, expected)
     vim.inspect(llmfe.status())
   )
   assert(llmfe.status().phase == 'review', vim.inspect(llmfe.status()))
+  if llmfe.report then
+    local info = llmfe.report()
+    print(('turns %d · model %.0f ms · prompt+schema %d B · %s'):format(
+      info.metrics.rounds, info.metrics.model_ms, info.metrics.prompt_bytes, info.reviews.self))
+  end
   assert(vim.b.changedtick == tick)
   vim.api.nvim_feedkeys(vim.keycode('<CR>'), 'mx', false)
   assert(

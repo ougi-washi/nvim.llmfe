@@ -21,6 +21,7 @@ function Workspace:refresh()
 end
 
 function Workspace:started(edit)
+  if self.failure and edit.origin and self.failure.root == edit.origin.root then self.failure = nil end
   if not edit.order then
     self.submitted = self.submitted + 1
     edit.order = self.submitted
@@ -59,6 +60,9 @@ function Workspace.new(config)
     submitted = 0,
     edits = {},
     reports = {},
+    inspections = {},
+    rollbacks = {},
+    checks = {},
     group = {},
   }, Workspace)
   self.bar = require('llmfe.statusline').new(function() self:jump() end)
@@ -171,6 +175,7 @@ end
 
 function Workspace:reset(all)
   if all then
+    self:stop_checks()
     self.group.suspended = true
     for _, edit in ipairs(self.edits) do edit:reset() end
     self.group.suspended = false
@@ -178,7 +183,25 @@ function Workspace:reset(all)
     self:refresh()
   else
     self.front:focus_changed()
-    self:current():reset()
+    local current = self:current()
+    if current.phase == 'idle' then
+      local root = require('llmfe.scope').root(api.nvim_get_current_buf(), self.config)
+      local report = root and self.inspections[root]
+      if report then self:stop_checks(root, report.id) end
+    end
+    current:reset()
+  end
+end
+
+function Workspace:stop_checks(root, request)
+  if not root or (self.failure and self.failure.root == root and (not request or self.failure.id == request)) then
+    self.failure = nil
+  end
+  for id, check in pairs(self.checks) do
+    if (not root or root == check.root) and (not request or request == id) then
+      check.cancel()
+      self.checks[id] = nil
+    end
   end
 end
 
@@ -194,7 +217,11 @@ function Workspace:forget()
   end
   for _, edit in ipairs(self.edits) do edit.session:detach(root) end
   self.reports[root] = nil
+  self.inspections[root], self.rollbacks[root] = nil, nil
+  self:stop_checks(root)
+  require('llmfe.verify').forget(root)
   require('llmfe.project').forget(root)
+  require('llmfe.diagnostics').forget()
   local ok = group.primary:forget(root)
   group.suspended = false
   for _, edit in ipairs(self.edits) do edit.session:drain() end
@@ -205,10 +232,13 @@ end
 
 function Workspace:close()
   self.group.suspended = true
+  self:stop_checks()
   self.bar:close()
   for _, edit in ipairs(self.edits) do edit:reset() end
   for _, edit in ipairs(self.edits) do edit.session:stop() end
   require('llmfe.project').forget()
+  require('llmfe.verify').forget()
+  require('llmfe.diagnostics').forget()
 end
 
 return Workspace

@@ -1,6 +1,8 @@
 local api = vim.api
 local range = require('llmfe.range')
 local targets = require('llmfe.targets')
+local transaction = require('llmfe.transaction')
+local memory = require('llmfe.memory')
 local M = {}
 
 local function here()
@@ -64,7 +66,12 @@ function M:display(issue)
   if not switch(buf) then return self:pending('buffer') end
   local span, stale = targets.current(self.plan, h)
   if not span then return self:pending(stale) end
+  if not stale then
+    local _, problem = transaction.check(self)
+    issue = issue or problem
+  end
   self.phase, self.stale, self.issue = 'review', stale, issue
+  local hint = issue or transaction.hint(self)
   self.view:show({
     win = api.nvim_get_current_win(),
     buf = buf,
@@ -88,7 +95,7 @@ function M:display(issue)
     stale = stale,
     readonly = targets.locked(buf),
     key = self.config.key_hint,
-    issue = issue and '! ' .. issue or nil,
+    issue = hint and '! ' .. hint or nil,
     actions = {
       accept = function() self:decide(true) end,
       reject = function() self:decide(false) end,
@@ -111,21 +118,25 @@ function M:decide(accept)
   if self.phase ~= 'review' then return end
   if not self.view:contains(here()) then return self:pause() end
   local h = self.hunks[self.index]
-  if accept then
-    local ok, err = targets.apply(self.plan, self.hunks, self.index)
-    if not ok then return self:display(err ~= 'readonly' and err or nil) end
-  end
+  local ok, err = transaction.decide(self, accept)
+  if not ok then return self:display(err ~= 'readonly' and err or nil) end
+  local before = table.concat(h.old, '\n')
   local proposed = table.concat(h.variants[h.variant], '\n')
+  local original, current = transaction.fingerprints(self, h)
   local evidence = h.evidence[h.variant]
   local choice = {
     path = h.target.relative,
     instruction = excerpt(self.plan.instruction, 512),
+    instruction_hash = vim.fn.sha256(self.plan.instruction),
+    source = original,
+    identity = memory.identity(before, proposed),
+    context = memory.summary(evidence.report, h.target.relative),
     accepted = accept,
-    fingerprint = vim.fn.sha256(accept and proposed or table.concat(h.old, '\n')),
-    before = excerpt(table.concat(h.old, '\n'), 192),
+    fingerprint = current or original,
+    before = excerpt(before, 192),
     after = excerpt(proposed, 192),
     refinement = evidence.refinement,
-    references = #evidence.refs > 0 and require('llmfe.memory').references(evidence.refs) or nil,
+    references = #evidence.refs > 0 and memory.references(evidence.refs) or nil,
   }
   self.decisions[#self.decisions + 1] = choice
   self.session:record(self.origin.root, choice)
@@ -137,7 +148,7 @@ end
 
 function M:settle()
   if not self.decisions or #self.decisions == 0 then return end
-  local fingerprints = {}
+  local result, rollback = transaction.finish(self)
   for i, record in ipairs(self.decisions) do
     local h = self.hunks[i]
     local t = h.target
@@ -147,18 +158,19 @@ function M:settle()
         local ok, current = pcall(range.read, position)
         if ok and not vim.deep_equal(current, h.variants[h.variant]) then
           local live = table.concat(current, '\n')
-          if require('llmfe.scope').is_text(live) then record.live = excerpt(live, 192) end
+          if require('llmfe.scope').is_text(live) and not require('llmfe.project').sensitive(live) then
+            record.live = excerpt(live, 192)
+          end
         end
       end
-      if not fingerprints[t] then
-        local size = api.nvim_buf_get_offset(t.buf, api.nvim_buf_line_count(t.buf))
-        if size <= self.config.max_bytes then
-          fingerprints[t] = vim.fn.sha256(table.concat(api.nvim_buf_get_lines(t.buf, 0, -1, false), '\n'))
-        end
+      if not result.stale then
+        local _, current = transaction.fingerprints(self, h)
+        record.fingerprint = current or record.fingerprint
       end
-      record.fingerprint = fingerprints[t] or record.fingerprint
     end
   end
+  self.rollback = rollback
+  if self.finalize_review and self:finalize_review(result) then return end
   self.session:finish(self.origin.root, self.decisions, self.plan.policy)
 end
 

@@ -123,15 +123,18 @@ function M.build(targets, proposal, max_bytes)
     group[#group + 1] = { first = first, last = last, after = edit.after }
     replacements[t] = group
   end
-  local hunks = {}
+  local hunks, results = {}, {}
   for _, t in ipairs(targets) do
     if replacements[t] then
       local result, err = replace(t.text, replacements[t])
       if not result then return nil, err end
-      if result ~= t.text then split(t, result, hunks) end
+      if result ~= t.text then
+        results[t] = result
+        split(t, result, hunks)
+      end
     end
   end
-  return hunks
+  return hunks, nil, results
 end
 
 return M

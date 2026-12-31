@@ -12,6 +12,7 @@ function M.new(config, group)
   local single = custom and not custom.fork or not custom and (name == 'pi' or name == 'claude')
   if single and group.primary then return group.primary end
   group.projects = group.projects or {}
+  group.adapters = group.adapters or {}
   local self = setmetatable({
     config = config,
     group = group,
@@ -28,7 +29,22 @@ function Session:project(root)
   return self.projects[root]
 end
 
-function Session:history(root, exclude, project) return self:project(root):history(exclude, project) end
+function Session:history(root, exclude, project, plan)
+  return self:project(root):history(exclude, project, plan)
+end
+
+-- An independent review must start without a generator session ID. Forks
+-- share only the transport. A stateless callback already has a clean input.
+function Session:reviewer()
+  if self.group.fork then
+    local fresh = M.new(self.config, self.group)
+    if fresh ~= self then
+      fresh.ephemeral = true
+      return fresh
+    end
+  end
+  if not self.retains_context then return self end
+end
 
 function Session:references(root, exclude, targets)
   local refs, related = {}, {}
@@ -81,7 +97,7 @@ end
 -- Only the primary conversation is resumed across restarts. A sibling
 -- never reuses its thread ID or overwrites it in the shared project record.
 function Session:resume_id(root, policy)
-  if self == self.group.primary then return self:project(root):id(policy) end
+  if not self.ephemeral and self == self.group.primary then return self:project(root):id(policy) end
 end
 
 function Session:open(root, policy)
@@ -103,6 +119,8 @@ function Session:open(root, policy)
     ok, a = pcall(adapter, self.config)
   end
   if not ok or type(a) ~= 'table' or type(a.request) ~= 'function' then return nil, 'provider' end
+  -- A fork must never start, resume, or stop an in-use conversation.
+  if self.group.adapters[a] then return nil, self.ephemeral and 'review' or 'busy' end
   local opts = vim.tbl_extend('force', self.config, { root = root })
   local started, err = call(a.start, opts)
   local valid, caps = true, {}
@@ -126,22 +144,45 @@ function Session:open(root, policy)
       err = 'model'
     elseif opts.fast and not caps.fast then
       err = 'fast'
+    elseif caps.input_bytes ~= nil and (type(caps.input_bytes) ~= 'number'
+        or caps.input_bytes < 1 or caps.input_bytes % 1 ~= 0) then
+      err = 'capabilities'
     end
   end
   if err then
     call(a.stop)
     return nil, err
   end
+  local native = type(self.config.provider) == 'string'
+    and not (self.config.providers or {})[self.config.provider]
+  local reviews = caps.review == true or (native and caps.review ~= false)
+  if self.ephemeral and not reviews then
+    call(a.stop)
+    return nil, 'review'
+  end
   local resumed, problem = call(a.resume, self:resume_id(root, policy))
   if not resumed then
     call(a.stop)
     return nil, problem
   end
-  self.group.fork = a.fork or self.group.fork
+  self.group.fork = self.group.fork or a.fork
+  self.group.adapters[a] = true
   self.group.live = (self.group.live or 0) + 1
   self.adapter, self.root = a, root
   self.serial = caps.parallel == false or (caps.history == true and caps.parallel ~= true)
   self.retains_context = caps.history == true
+  self.caps = {
+    structured = caps.structured == true and 'schema' or 'validated_json',
+    history = self.retains_context,
+    incremental = self.retains_context and caps.incremental == true,
+    parallel = a.fork ~= nil or not self.serial,
+    cancellation = type(a.cancel) == 'function' and caps.cancellation ~= false,
+    effort = caps.effort == true,
+    review = reviews,
+    fresh = a.fork ~= nil or not self.retains_context,
+    verification = 'plugin',
+    input_bytes = caps.input_bytes,
+  }
   self.policy = policy
   self.can_compact = caps.compact ~= false and type(a.compact) == 'function'
   return true
@@ -185,6 +226,7 @@ function Session:disconnect()
     self.compacting = nil
   end
   if self.adapter then
+    self.group.adapters[self.adapter] = nil
     call(self.adapter.stop)
     self.group.live = self.group.live - 1
     if self.group.live == 0 then self.group.fork = nil end
@@ -197,7 +239,7 @@ function Session:stop()
   self:disconnect()
 end
 
-function Session:request(root, request, cb)
+function Session:request(root, request, cb, authorize)
   local key = request.id
   if self.tasks[key] then return cb('busy') end
   if
@@ -208,7 +250,7 @@ function Session:request(root, request, cb)
     table.insert(self.queue, {
       id = key,
       root = root,
-      run = function() self:request(root, request, cb) end,
+      run = function() self:request(root, request, cb, authorize) end,
     })
     return
   end
@@ -224,7 +266,8 @@ function Session:request(root, request, cb)
     if self.tasks[key] ~= task then return end
     self.tasks[key] = nil
     release(task)
-    if not reason and self == self.group.primary and not self:project(root):set_id(id, request.policy) then
+    if not reason and not request.detached and not self.ephemeral and self == self.group.primary
+        and not self:project(root):set_id(id, request.policy) then
       self.warning = 'state'
     end
     cb(reason, result, id)
@@ -235,8 +278,16 @@ function Session:request(root, request, cb)
     self:cancel(key, true)
     cb('timeout')
   end, self.config.timeout)
-  local ok, reason = call(self.adapter.request, request, vim.schedule_wrap(done))
-  if not ok then done(reason) end
+  local function dispatch(issue)
+    if self.tasks[key] ~= task then return end
+    if issue then return done(issue) end
+    local ok, reason = call(self.adapter.request, request, vim.schedule_wrap(done))
+    if not ok then done(reason) end
+  end
+  -- Check after the turn has a slot. An ignore rule, live dependency or
+  -- approved range may have changed while the stream was busy.
+  if authorize then return authorize(dispatch) end
+  dispatch()
 end
 
 -- Never race the next edit against the provider's history rewrite.

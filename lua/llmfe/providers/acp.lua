@@ -111,7 +111,8 @@ function Client:submit()
   local job = self.job
   if job.cancelled then return self:done('cancelled') end
   local req = job.req
-  local text = req.system .. tag(self, self.id) .. req.prompt
+  local schema = req.schema and ('\n' .. vim.json.encode({ schema = req.schema })) or ''
+  local text = req.system .. schema .. tag(self, self.id) .. req.prompt
   job.pieces, job.bytes = {}, 0
   self.server:rpc(
     self,

@@ -74,6 +74,7 @@ make demo     # Neovim 0.12+ · offline · deterministic edits
 | `Ctrl-R` then register | Paste a Neovim register |
 | `Esc` in prompt | Cancel draft · keep existing review |
 | `Enter` in prompt | Submit · confirm inferred scope |
+| `+ scope` · path and lines | Enter approves this range · Backspace declines · Esc pauses |
 | `Enter` ↵ ✓ | Apply whole change → next |
 | `Backspace` ⌫ ✗ | Reject whole change → next |
 | `,a` during review | Refine current change |
@@ -87,7 +88,9 @@ make demo     # Neovim 0.12+ · offline · deterministic edits
 | `🔒` | Read-only · existing checkout mapping unchanged |
 | `u` / `:w` | Native undo / save |
 | `:LLMFE simplify` / `:'<,'>LLMFE simplify` | Instruction · optional range |
-| `:LLMFEContext` | Inspect retrieved paths and line ranges |
+| `:LLMFEContext` | Inspect retrieved paths, ranges and reasons |
+| `:LLMFEReport` | Inspect evidence, diagnostics, review and checks |
+| `:LLMFERollback` | Revert the last reviewed group across buffers · refuses changed or locked sources |
 | `:LLMFE!` | Cancel current request · discard its remaining proposals |
 | `:LLMFE! all` | Cancel all requests · discard all remaining proposals |
 | `:LLMFEForget` | Clear project record, retrieved ranges and cache · detach provider session |
@@ -155,22 +158,80 @@ conflict    unrelated changes move anchors · overlapping edits rechecked
           ├─ missing context → ⠹ reading ────┘
           │                    same session
           ▼
-       inline diff  →  ↵ ✓ / ⌫ ✗
+       reconstruct all files  →  syntax · semantics · configured checks
+          │                              │
+          ├── self-review · fresh review ─┴── defect → correct → recheck
+          ▼
+       inline diff  →  ↵ ✓ / ⌫ ✗  →  recheck accepted result
 ```
 
 | Read | Edit |
 |---|---|
 | Permitted project text · any extension | Selection or whole current file |
 | Unsaved buffers take precedence | Explicit files / confirmed scope |
-| Ranked matches · multiple regions · dependencies | Named new file after confirmation |
-| `rg` or Lua fallback · optional LSP / Tree-sitter | Lookups never expand edit scope |
+| Definitions · implementations · callers · dependencies | Named new file after confirmation |
+| `rg` or Lua · optional LSP / Tree-sitter | Lookups alone grant zero edit access |
+| Applicable project instructions · conventions · architecture · validation hints | Extra literal ranges require individual approval |
+| Working copy · staged and HEAD before-images | No automatic write, checkout or tool approval |
 
 ```text
 ! context   unresolved lookup or changed permissions → ,a retry
 ! timeout   investigation deadline reached           → ,a retry
+! ↔ 2       linked changes                            → review both
+! stale     source changed                           → ,a refresh
+! failed    required check failed                     → :LLMFEReport
 ```
 
-Model-selected follow-up reads · coverage varies · extra rounds cost time and tokens
+| Evidence | Limits |
+|---|---|
+| Project search | Ranked by identity, frequency, active edits, dependency distance, syntax and language-service evidence |
+| LSP | Attached servers · supported definition, declaration, implementation, reference, call and type hierarchy operations |
+| Fallback | Inferred lexical matches · bounded graph traversal · no claim of complete symbol resolution |
+| Git | Current permitted files up to 256 KiB · ordinary local `.git` directory · no deleted paths, alternates or external diff drivers |
+| Provenance | `require("llmfe").context()` → path, range, source revision, digest, retrieval reason |
+| Resume | Replay interrupted lookups through current permissions · changed sources invalidate retained evidence |
+
+## Review and verification
+
+```text
+low risk       reconstruct → local checks → self-review
+higher risk    + fresh review on an isolated conversation when supported
+defect         evidence → revised proposal → repeat checks and reviews
+stop           repeated defect / repeated proposal / limit / deadline
+approval       + path:line–last   ↵ ✓   ⌫ ✗   Esc ⏸
+```
+
+| Stage | Behavior |
+|---|---|
+| Before preview | Unique source matches · full files reconstructed together · baseline syntax comparison with installed parsers |
+| Additional scope | Existing, permitted, non-overlapping lines only · confirm each range before editing · refinements stay on one change |
+| Linked changes | `↔` marks likely dependencies · revalidate remaining changes after a different choice |
+| Semantic checks | LSP consumer warnings · optional trusted `semantic(files, phase, evidence)` → diagnostics · phases `baseline`, `proposal`, `final` |
+| Execution | Discovery only by default · [authorized checks, cases, performance and isolation](doc/verification.md) |
+| Independent review | Codex, OpenCode, Gemini ACP, local HTTP · original request, constraints, evidence, before/after · no generator rationale |
+| Single-stream providers | Pi and Claude report fresh review unavailable · `"required"` blocks preview |
+| Large selections | Full-file validation stays local · reviewer receives scoped replacements when surrounding code exceeds the budget |
+| After decisions | Recheck actual accepted text · failed final checks stay visible · manual rollback available when sources still match |
+| Cost | Extra review and correction turns consume time and model tokens |
+
+```text
+:LLMFEReport
+  complete      passed checks mapped to conditions · no recorded gaps
+  partial       partial proposal or subset of changes
+  blocked       required evidence, review or checks missing / failed
+  invalid       invalid proposal, scope, evidence or syntax
+  unverified    skipped checks, untested conditions or assumptions
+
+report().requirements     behavior → hunk locations → passing checks
+report().coverage         inspected evidence · dependencies · gaps
+report().verification     entry points · commands · baseline · results
+report().metrics          retrieval / model / check time · queries · cache hits
+                          corrections · serialized prompt + schema bytes
+report().totals           first-pass previews · regressions · user decisions
+```
+
+Coverage reflects observed evidence and explicitly mapped checks. Model assumptions,
+inferred relationships and passing tests carry no formal correctness guarantee.
 
 ## Scope
 
@@ -211,6 +272,12 @@ require("llmfe").setup({
   max_bytes = 262144,
   context_bytes = 32768, -- retrieved text per round · 0 disables discovery and lookups
   timeout = 120000,      -- ms · one deadline across all investigation rounds
+  review = {
+    independent = "auto", -- "auto" | "always" | "required" | false
+    max_corrections = 2,
+    max_rounds = 20,
+  },
+  verification = false,  -- opt in with trusted verification.checks
   memory = {
     persist = true,
     compact = "after_review", -- false → local record only
@@ -240,7 +307,8 @@ session    lazy start → reuse → VimLeave → stop → resume when available
 projects   Codex / OpenCode / Pi / Gemini → one process · separate sessions
            Claude → process restart on project switch
 memory     stdpath("state")/llmfe/ · private project JSON · 32 recent decisions
-           instructions + edit excerpts + file references + fingerprints + session IDs
+           edit excerpts · conditions · verified checks · unresolved findings
+           file references · fingerprints · session IDs · 5 interrupted query plans
 review     ≥1 acceptance → reconcile live edits → compact once
 cache      in-memory source cache · 8 MiB / 512 files · recheck before reuse
            stable prompt prefix · provider dependent
@@ -269,7 +337,7 @@ require("llmfe").setup({
     resume = function(session_id) end,
     -- Optional fork() → independent adapter sharing this transport
     request = function(req, done)
-      -- req.id · req.round · req.system · req.schema · req.prompt · req.targets · req.instruction
+      -- req.id · req.round · req.stage · req.system · req.schema · req.prompt · req.targets
       local t = req.targets[1]
       done(nil, { edits = { { target = t.id, before = t.text, after = t.text:upper() } } })
       -- done(error_code, proposal_or_json, session_id)
@@ -284,6 +352,10 @@ require("llmfe").setup({
 
 ```text
 Trusted Lua only · no file writes, shell or model tools
+caps      review=true opts into staged review · edits-only callbacks remain unverified
+          history · incremental · structured · parallel · cancellation · effort
+          optional input_bytes → serialized input limit · lowest-ranked context evicted first
+stage     generate | correct | self_review | independent_review
 before    unique exact match · empty only for empty target
 insert    include an unchanged anchor in before and after
 response  all edits validated before preview · no overlapping matches
@@ -306,6 +378,9 @@ response  all edits validated before preview · no overlapping matches
 | `find` | Filename fragment or glob in `query` |
 | `search` | Literal text in `query` |
 | `references` | Whole identifier in `query` |
+| `definition` / `declaration` / `implementation` | Symbol in `query` · optional subtree in `path` |
+| `consumers` / `dependencies` | Incoming / outgoing relationships for `query` |
+| `history` | Permitted file `path` · optional symbol or line |
 | `read` | File `path` · one-based `line` · `count` lines, 0 to end |
 | `expand` | File `path` · center `line` · `count` lines either side, default 50 |
 
@@ -313,15 +388,23 @@ response  all edits validated before preview · no overlapping matches
 batch       ≤8 parallel queries · shared context_bytes · duplicates skipped
 round       same req.id → next req.round → results in decoded req.prompt
 paths       root-relative · optional subtree for find / search / references
-pages       20 results by default · ≤64 per page → offset = next_offset
+pages       automatic growth within budget · explicit count ≤64 → offset = next_offset
 file pages  read from next_line · next_offset in bytes within that line
-proposal    queries = [] · edits only · earlier edits-only adapters supported
+proposal    edits or queries · additional fields below · req.schema contains exact enums
+status      complete | partial | blocked | invalid | unverified
+risk        low | uncertain | high
+findings    path · line · last · evidence · severity · cause · consequence · correction
+required_targets   path · line · last · evidence · dependency · correction
+assumptions / questions   string arrays
+verification       target · requirement · condition · kind · example · expected
+                   suggested test data only · successful execution comes from the runner
 ```
 
 ## Verification
 
 ```sh
 make test                                        # headless · Python 3 · Git · rg
+make bench                                       # synthetic 3-hop retrieval · 3 warmups · 12 samples
 make native ADAPTERS="codex opencode pi claude acp"  # installed CLIs · local synthetic APIs
 LLMFE_NATIVE_DEFAULTS=1 make native ADAPTERS="codex opencode pi claude acp"
 make live MODEL=/path/to/model.gguf              # local llama-server · CPU
@@ -331,4 +414,5 @@ make live MODEL=/path/to/model.gguf LIVE_PROVIDER=pi
 ```vim
 :lua =require("llmfe").status()
 :lua =require("llmfe").context()
+:lua =require("llmfe").report()
 ```

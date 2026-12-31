@@ -16,7 +16,7 @@ function driver.command(c, req)
     '--no-context-files',
     '--no-themes',
     '--system-prompt',
-    req.system,
+    req.system .. (req.session_schema and '\n' .. vim.json.encode({ schema = req.session_schema }) or ''),
   })
   if not cfg.memory or cfg.memory.persist then
     local dir = c.cwd .. '/sessions'

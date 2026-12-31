@@ -7,7 +7,7 @@ function M.new()
     cfg = config
     url = (config.url or 'http://127.0.0.1:8012/v1'):gsub('/+$', '')
   end
-  function a.capabilities() return { model = true, effort = true, compact = false } end
+  function a.capabilities() return { model = true, effort = true, compact = false, structured = true } end
 
   local function finish(err, proposal)
     local old = job
@@ -31,7 +31,27 @@ function M.new()
 
   local function submit()
     local req = job.request
-    local messages = { { role = 'system', content = req.system }, { role = 'user', content = req.prompt } }
+    local schema = req.schema
+    local system = req.system
+    if schema and schema.properties and schema.properties.findings then
+      -- Local constrained decoders can spend most of a small model's
+      -- output budget filling every optional field on every lookup.
+      schema = vim.tbl_extend('force', schema, {
+        required = schema.properties.queries and { 'edits', 'queries' } or { 'edits' },
+      })
+      system = system .. '\nOnly edits and (when enabled) queries are required. Omit unused fields.'
+      if req.stage == 'self_review' or req.stage == 'independent_review' then
+        schema.properties = vim.tbl_extend('force', schema.properties, {
+          edits = { type = 'array', const = {} },
+        })
+        system = system .. '\nReview only. Report concrete defects or missing dependencies. If sound, return '
+          .. (schema.properties.queries and '{"edits":[],"queries":[]}.' or '{"edits":[]}.')
+      else
+        system = system .. '\nApply instruction to the editable text. The reference material in context is already read.'
+          .. '\nTake before only from targets[].text. The current stage is ' .. req.stage .. '.'
+      end
+    end
+    local messages = { { role = 'system', content = system }, { role = 'user', content = req.prompt } }
     if req.lookup then
       local body = vim.json.decode(req.prompt)
       local results = body.results
@@ -48,7 +68,7 @@ function M.new()
       messages = messages,
       response_format = {
         type = 'json_schema',
-        json_schema = { name = 'editor_proposals', strict = true, schema = req.schema },
+        json_schema = { name = 'editor_proposals', strict = schema == req.schema, schema = schema },
       },
     }, function(result)
       local choice = result.choices[1]

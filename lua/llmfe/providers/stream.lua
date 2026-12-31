@@ -116,7 +116,8 @@ return function(driver)
     end
   end
   function a.capabilities()
-    return { model = true, effort = driver.effort, compact = driver.compact ~= nil, history = true }
+    return { model = true, effort = driver.effort, compact = driver.compact ~= nil, history = true,
+      structured = driver.structured, incremental = true }
   end
   function a.request(req, cb)
     if not pcall(c.request, c, req, cb) then c:disconnect('protocol') end

@@ -2,6 +2,8 @@
 -- No background work between requests. Only verified source text is cached.
 local api, uv = vim.api, vim.uv
 local scope = require('llmfe.scope')
+local inventory = require('llmfe.inventory')
+local stamp = inventory.stamp
 local Project = {}
 Project.__index = Project
 local M = {}
@@ -9,6 +11,7 @@ local cache, bytes, clock = {}, 0, 0
 local max_cache, block = 8 * 1024 * 1024, 128 * 1024
 
 function M.forget(root)
+  inventory.forget(root)
   for path, item in pairs(cache) do
     if not root or item.root == root then
       bytes, cache[path] = bytes - #item.text, nil
@@ -34,7 +37,11 @@ function M.new(plan)
   return setmetatable({
     root = plan.root,
     source = plan.targets[1] and plan.targets[1].relative,
-    exclude = plan.exclude,
+    exclude = plan.exclude or {},
+    stats = { cache_hits = 0, cache_misses = 0, scans = 0, inventory_hits = 0, lsp_hits = 0, parsed = 0 },
+    evidence = { resolved_symbols = {}, inspected_callers = {}, dependencies = {}, contracts = {}, unresolved = {} },
+    cancel = {},
+    queries = {},
     jobs = {},
     handles = {},
     names = {},
@@ -76,6 +83,8 @@ end
 
 function Project:stop()
   self.stopped = true
+  for fn in pairs(self.cancel) do fn() end
+  self.cancel = {}
   for job in pairs(self.jobs) do
     if not job:is_closing() then pcall(job.kill, job, 15) end
   end
@@ -110,12 +119,14 @@ function Project:checkpoint()
   if uv.hrtime() - self.slice > 3500000 then coroutine.yield() end
 end
 
-function Project:process(argv, stdin, consume)
+function Project:process(argv, stdin, consume, environment)
   return coroutine.yield(function(resume)
     local job
     local ok, proc = pcall(vim.system, argv, {
       cwd = self.root,
       stdin = stdin,
+      env = environment,
+      clear_env = environment ~= nil,
       stdout = consume,
       stderr = false,
     }, function(result)
@@ -147,43 +158,32 @@ function Project:rg(args, input, consume)
   return self:process(cmd, input, consume)
 end
 
-local function walk(self, rel)
-  local path = vim.fs.joinpath(self.root, rel)
-  local scan = uv.fs_scandir(path)
-  while scan do
-    local base, kind = uv.fs_scandir_next(scan)
-    if not base then break end
-    local name = rel == '' and base or rel .. '/' .. base
-    if
-      not scope.excluded(name, self.exclude) and not scope.ignored(self.root, name, self.rules, false, true)
-    then
-      if
-        kind == 'directory' and uv.fs_realpath(vim.fs.joinpath(path, base)) == vim.fs.joinpath(path, base)
-      then
-        walk(self, name)
-      elseif kind == 'file' then
-        self.names[name] = true
-      end
-    end
-    self:checkpoint()
+local function read_policy(project)
+  local policy = { vim.json.encode(project.exclude) }
+  for _, name in ipairs(project.rule_names) do
+    local path = vim.fs.joinpath(project.root, name)
+    local source = scope.read(path, 1024 * 1024, not uv.fs_lstat(path))
+    policy[#policy + 1] = name .. ':' .. (source and vim.fn.sha256(source) or '-')
   end
+  if project.git then
+    policy[#policy + 1] = stamp(uv.fs_lstat(project.root .. '/.git/info/exclude'))
+  end
+  project.policy = vim.fn.sha256(table.concat(policy, '\0'))
+end
+
+-- A dispatch guard checks its actual inputs. Rebuilding the source version
+-- table for a project-wide search is unnecessary when membership is stable.
+function Project:recheck()
+  if not inventory.current(self) then return self:index() end
+  self.rules = {}
+  read_policy(self)
+  self.git_revision = inventory.git_version(self)
+  return true
 end
 
 function Project:index()
-  self.names, self.live, self.rules, self.files = {}, {}, {}, {}
-  local output, code
-  if vim.fn.executable('rg') == 1 then
-    output, code = self:rg({ '--files' })
-  end
-  self.has_rg = output and (code == 0 or code == 1)
-  if self.has_rg then
-    for name in output:gmatch('[^%z]+') do
-      if not scope.excluded(name, self.exclude) then self.names[name] = true end
-      self:checkpoint()
-    end
-  else
-    walk(self, '')
-  end
+  self.live, self.rules = {}, {}
+  self.names, self.has_rg = inventory.read(self)
   local unsaved = {}
   for _, buf in ipairs(api.nvim_list_bufs()) do
     if api.nvim_buf_is_loaded(buf) and vim.bo[buf].buftype == '' then
@@ -206,6 +206,7 @@ function Project:index()
   end
   local git = vim.fn.executable('git') == 1
     and (uv.fs_stat(self.root .. '/.git/HEAD') or (uv.fs_lstat(self.root .. '/.git') or {}).type == 'file')
+  self.git = not not git
   if git then
     local check = self.has_rg and unsaved or vim.tbl_keys(self.names)
     if #check > 0 then
@@ -221,16 +222,15 @@ function Project:index()
   end
   self.files = vim.tbl_keys(self.names)
   table.sort(self.files)
-  local policy = { vim.json.encode(self.exclude) }
+  self.rule_names = {}
   for _, name in ipairs(self.files) do
     if name:match('%.gitignore$') or name:match('%.ignore$') or name:match('%.rgignore$') then
-      local path = vim.fs.joinpath(self.root, name)
-      local source = scope.read(path, 1024 * 1024, not uv.fs_lstat(path))
-      policy[#policy + 1] = name .. ':' .. (source and vim.fn.sha256(source) or '-')
+      self.rule_names[#self.rule_names + 1] = name
     end
     self:checkpoint()
   end
-  self.policy = vim.fn.sha256(table.concat(policy, '\0'))
+  read_policy(self)
+  inventory.version(self)
   return true
 end
 
@@ -254,13 +254,6 @@ function M.sensitive(text)
     end
   end
   return false
-end
-
-local function stamp(stat)
-  return table.concat(
-    { stat.dev, stat.ino, stat.size, stat.mtime.sec, stat.mtime.nsec, stat.ctime.sec, stat.ctime.nsec },
-    ':'
-  )
 end
 
 function Project:locate(name)
@@ -370,10 +363,12 @@ function Project:lines(name, consume)
     local cached = cache[src.path]
     local text
     if cached and cached.root == self.root and cached.key == src.key then
+      self.stats.cache_hits = self.stats.cache_hits + 1
       clock = clock + 1
       cached.last = clock
       text = cached.text
     else
+      self.stats.cache_misses = self.stats.cache_misses + 1
       text, err = scope.read(src.path, block + 1, src.absent)
       if not text then return nil, err end
       if M.sensitive(text) then return nil, 'excluded' end
@@ -388,7 +383,7 @@ function Project:lines(name, consume)
   end
   local check = self:locate(name)
   if not check or check.key ~= src.key then return nil, 'stale' end
-  return true
+  return true, nil, src
 end
 
 -- A short selection can be inside an otherwise private or binary file.
@@ -464,7 +459,7 @@ end
 -- One-based line ranges. Offset paginates a single very long UTF-8 line.
 function Project:read(name, first, count, budget, offset)
   local lines, stop, more, rest, last = {}, first + count, nil, nil, 0
-  local ok, err = self:lines(name, function(line, row)
+  local ok, err, src = self:lines(name, function(line, row)
     last = row
     if more or row < first then return end
     if row >= stop then
@@ -502,14 +497,39 @@ function Project:read(name, first, count, budget, offset)
   end)
   if not ok then return nil, err end
   if #lines == 0 then return nil, first > last and 'range' or 'max_bytes' end
-  return {
+  return self:describe({
     path = name,
     line = first,
     text = table.concat(lines, '\n'),
     next_line = more,
     next_offset = rest,
     offset = offset and offset > 0 and offset or nil,
-  }
+  }, 'read', src)
+end
+
+-- A content fingerprint covers precisely the excerpt shown, even for a
+-- partial UTF-8 line. A revision identifies its entire source at read time.
+function Project:describe(part, relation, src)
+  local key = src and src.key or self.versions and self.versions[part.path]
+  part.last = part.line + select(2, part.text:gsub('\n', ''))
+  part.fingerprint = vim.fn.sha256(part.text)
+  part.revision = part.revision or (key and (key:match('^b:') and key or vim.fn.sha256(key))) or part.fingerprint
+  part.relation = relation or part.relation or 'read'
+  return part
+end
+
+-- Cache syntax and symbol data on the same revision-bound, bounded source
+-- entries as text. Large sources retain streaming semantics instead.
+function Project:document(name)
+  local src = self:locate(name)
+  if not src or src.size > block then return end
+  local item = cache[src.path]
+  if not item or item.root ~= self.root or item.key ~= src.key then
+    if not self:lines(name, function() end) then return end
+    item = cache[src.path]
+    if not item or item.key ~= src.key then return end
+  end
+  return item, src
 end
 
 return M

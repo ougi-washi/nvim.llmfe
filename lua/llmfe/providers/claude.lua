@@ -1,4 +1,4 @@
-local driver = { effort = true }
+local driver = { effort = true, structured = true }
 local levels = { low = true, medium = true, high = true, xhigh = true, max = true }
 
 function driver.command(c, req)

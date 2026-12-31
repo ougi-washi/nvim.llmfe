@@ -45,6 +45,7 @@ function Editor:reset(discard)
   self.origin, self.plan, self.hunks, self.index, self.decisions = nil, nil, nil, nil, nil
   self.applied, self.confirm, self.issue, self.stale = 0, nil, nil, nil
   self.retry, self.instruction, self.refs = nil, nil, nil
+  self.inspection, self.approval, self.rollback = nil, nil, nil
   self.locator, self.outcome, self.order = nil, nil, nil
   self.workspace:refresh()
 end
@@ -60,7 +61,12 @@ end
 
 function Editor:finish()
   local summary = ('✓ %d   ✗ %d'):format(self.applied, #self.decisions - self.applied)
+  local root = self.plan.root
   self:reset()
+  local issue = self.workspace.failure
+  if issue and issue.root == root then
+    return self:flash('! ' .. issue.reason .. '  :LLMFEReport', 'DiagnosticWarn', 3000)
+  end
   self:flash(summary, 'DiagnosticOk', 3000)
 end
 
@@ -108,10 +114,12 @@ function Editor:anchor_pending()
   end
 end
 
-function Editor:receive(request_plan, revision, response, refs)
-  local proposals, err = patch.build(request_plan.targets, response, self.config.max_bytes)
+function Editor:receive(request_plan, revision, response, refs, checked, inspection)
+  local proposals, err
+  if checked then proposals = checked.hunks
+  else proposals, err = patch.build(request_plan.targets, response, self.config.max_bytes) end
   if not proposals then return self:error(err) end
-  local evidence = { refs = refs, references = request_plan.references }
+  local evidence = { refs = refs, references = request_plan.references, report = inspection }
   if revision then
     if not proposals[1] then return self:error('empty') end
     local h = self.hunks[self.index]
@@ -129,6 +137,7 @@ function Editor:receive(request_plan, revision, response, refs)
   elseif #proposals == 0 then
     return self:result()
   else
+    self.plan.validation = checked
     self.hunks, self.index = proposals, 1
     for _, h in ipairs(proposals) do
       h.evidence = { evidence }
@@ -144,8 +153,9 @@ function Editor:collect(origin, plan, revision)
   plan.request_id = self.workspace.sequence
   self.request_id = plan.request_id
   plan.hints = plan.hints or self.session:references(plan.root, plan.exclude, plan.targets)
-  local function progress(stage, refs)
+  local function progress(stage, refs, inspection)
     if self.serial ~= serial then return end
+    self.inspection = inspection
     self:report(plan.root, refs)
     local msg = stage
     if stage == 'generating' and #refs > 0 then
@@ -165,14 +175,61 @@ function Editor:collect(origin, plan, revision)
     plan,
     revision,
     progress,
-    function(err, response, refs)
+    function(err, response, refs, checked, inspection)
       if self.serial ~= serial then return end
       self.cancel_io = nil
       self:report(plan.root, refs)
-      if err then return self:error(err) end
-      self:receive(plan, revision, response, refs)
+      self.workspace.inspections[plan.root] = inspection
+      -- One stale location can offer a disabled preview for refinement.
+      -- A batch aborted before checks has no independently approved sibling.
+      if err and not (not revision and err == 'stale' and checked and checked.stale and #checked.hunks == 1) then
+        return self:error(err)
+      end
+      self:receive(plan, revision, response, refs, checked, inspection)
+    end,
+    function(items, resume)
+      if self.serial ~= serial then return end
+      self.approval = { items = items, index = 1, resume = resume }
+      if self:background() then return self:pending('scope') end
+      self:show_approval()
     end
   )
+end
+
+-- Scope requests use the same temporary keys as a diff. No file is
+-- loaded for editing until every additional range has been approved.
+function Editor:show_approval()
+  local pending = self.approval
+  local item = pending.items[pending.index]
+  local buf, win = api.nvim_get_current_buf(), api.nvim_get_current_win()
+  local row = api.nvim_win_get_cursor(win)[1] - 1
+  self.phase, self.locator, self.issue = 'review', nil, nil
+  local function decide(yes)
+    if self.phase ~= 'review' or pending ~= self.approval then return end
+    if not self.view:current() then return self:pause() end
+    if yes and pending.index < #pending.items then
+      pending.index = pending.index + 1
+      return self:show_approval()
+    end
+    self.approval = nil
+    self:wait_at_cursor()
+    pending.resume(yes)
+  end
+  self.view:show({
+    win = win, buf = buf, row = row, end_row = row, col = 0, end_col = 0,
+    linewise = true, old = {}, new = {}, variants = 1,
+    approval = ('%s:%d–%d'):format(vim.fn.strtrans(item.path), item.line, item.last),
+    index = pending.index, total = #pending.items, key = self.config.key_hint,
+    actions = {
+      accept = function() decide(true) end, reject = function() decide(false) end,
+      pause = function() self:pause() end,
+    },
+  })
+  self.workspace:refresh()
+end
+
+function Editor:finalize_review(result)
+  return require('llmfe.outcome').finish(self, result)
 end
 
 function Editor:prepare(plan)
@@ -240,11 +297,13 @@ function Editor:revise(instruction)
     id = h.target.id,
     relative = h.target.relative,
     text = table.concat(lines, '\n'),
-    span = span,
+    span = range.track(vim.deepcopy(span), self.ns),
     linewise = span.linewise,
     revision = true,
     kind = h.target.kind,
     path = h.target.path,
+    buf = span.buf,
+    bind_absent = h.target.bind_absent,
   }
   if #target.text > self.config.max_bytes then return self:display('max_bytes') end
   if not scope.is_text(target.text) or not scope.is_text(instruction) then return self:display('binary') end
@@ -276,6 +335,7 @@ end
 
 function Editor:invoke(instruction, explicit)
   if self.phase == 'generating' or self.phase == 'switching' then return end
+  if self.approval then return self:show_approval() end
   if self.phase == 'paused' then
     if self.confirm then return self:confirm_scope(self.confirm) end
     return self:display(self.issue)

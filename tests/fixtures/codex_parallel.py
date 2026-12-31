@@ -19,9 +19,16 @@ def complete(thread, status="completed"):
         if prompt.startswith("{"):
             request = json.loads(prompt)
             target = request["targets"][0]
-            text = json.dumps({"edits": [dict(
-                target=target["id"], before=target["text"], after=request["instruction"]
-            )]})
+            if request["stage"] == "self_review":
+                assert threads[thread] == 2
+                assert request["files"][0]["scoped"]
+                assert request["files"][0]["after"] == request["instruction"]
+                text = json.dumps({"edits": [], "findings": []})
+            else:
+                assert request["stage"] == "generate"
+                text = json.dumps({"edits": [dict(
+                    target=target["id"], before=target["text"], after=request["instruction"]
+                )]})
         else:
             text = json.dumps(dict(pid=os.getpid(), prompt=prompt, thread=thread))
         event("item/completed", thread, turnId=turn, item=dict(type="agentMessage", text=text))

@@ -1,0 +1,123 @@
+-- The provider may receive a prepared request long after the initial read.
+-- Check the adapter boundary, including requests held by the session queue.
+local llmfe, api = require('llmfe'), vim.api
+local root, requests
+local function write(name, line)
+  assert(vim.fn.writefile({ line }, root .. '/' .. name) == 0)
+end
+local function open(name) vim.cmd('hide edit ' .. vim.fn.fnameescape(root .. '/' .. name)) end
+local function wait(fn) assert(vim.wait(4000, fn, 2), vim.inspect(llmfe.status())) end
+local function capture(req, done)
+  requests[#requests + 1] = { body = vim.json.decode(req.prompt), done = done }
+end
+local function start(instruction, provider, prepare)
+  root, requests = vim.fn.tempname(), {}
+  assert(vim.fn.mkdir(root, 'p') == 1)
+  write('main', 'original')
+  write('related', 'reference excerpt')
+  write('other', 'another value')
+  if prepare then prepare() end
+  open('main')
+  provider = provider or {}
+  provider.request = capture
+  llmfe.setup({
+    provider = provider, root = root, memory = { persist = false }, review = { independent = 'required' },
+  })
+  llmfe.edit(instruction)
+  wait(function() return #requests == 1 end)
+  assert(requests[1].body.targets[1].path == 'main')
+  return requests[1]
+end
+local function blocked()
+  wait(function() return #requests > 1 or llmfe.status().running == 0 end)
+  assert(#requests == 1, 'provider received a revoked input')
+  local status = llmfe.status()
+  assert(status.phase == 'error' and vim.tbl_contains({ 'context', 'excluded', 'stale' }, status.error),
+    vim.inspect(status))
+  assert(not vim.bo.modified)
+  vim.fn.delete(root, 'rf')
+end
+
+local first = start('change value')
+write('.ignore', 'main')
+first.done(nil, { edits = {}, questions = { 'which value?' } })
+blocked()
+print('ok - a follow-up question cannot resend a newly ignored target')
+
+first = start('#related change value')
+assert(vim.json.encode(first.body.context):find('reference excerpt', 1, true))
+first.done(nil, { edits = {}, required_targets = { {
+  path = 'other', line = 1, last = 1, evidence = 'another value',
+  dependency = 'reader', correction = 'use the corresponding value',
+} } })
+wait(function() return llmfe.status().approval end)
+assert(vim.fn.delete(root .. '/related') == 0)
+api.nvim_feedkeys(vim.keycode('<CR>'), 'mx', false)
+blocked()
+print('ok - approving another target cannot resend a deleted reference')
+
+first = start('first edit', { capabilities = function() return { history = true } end })
+open('other')
+llmfe.edit('second edit')
+wait(function()
+  local status = llmfe.status()
+  return status.stage == 'generating' and status.running == 2
+end)
+assert(#requests == 1, 'the second request should be queued')
+write('.ignore', 'other')
+first.done('cancelled')
+blocked()
+print('ok - queued requests recheck permissions when the provider becomes available')
+
+local function propose(turn)
+  turn.done(nil, { risk = 'low', edits = { { target = 'file_1', before = 'original', after = 'updated' } } })
+  wait(function() return requests[2] or llmfe.status().phase == 'error' end)
+  return assert(requests[2], vim.inspect(llmfe.status()))
+end
+
+for _, same in ipairs({ true, false }) do
+  local starts, resumes, stops = 0, 0, 0
+  local generator = {
+    start = function() starts = starts + 1 end,
+    resume = function() resumes = resumes + 1 end,
+    stop = function() stops = stops + 1 end,
+    capabilities = function() return { history = true, review = true } end,
+  }
+  function generator.fork()
+    if same then return generator end
+    return {
+      capabilities = function() return { history = true, review = false } end,
+      request = capture,
+    }
+  end
+  local review = propose(start('change value', generator))
+  assert(review.body.stage == 'self_review')
+  review.done(nil, { edits = {} })
+  wait(function() return #requests > 2 or llmfe.status().running == 0 end)
+  assert(#requests == 2, 'a fork that cannot review independently received a request')
+  assert(starts == 1 and resumes == 1 and stops == 0, 'reviewer changed the generator session')
+  assert(llmfe.status().phase == 'error' and llmfe.status().error == 'review', vim.inspect(llmfe.status()))
+  assert(llmfe.report().reviews.independent == 'unavailable' and llmfe.status().ready == 0)
+  vim.fn.delete(root, 'rf')
+end
+print('ok - required review rejects a reused session and a fork with review disabled')
+
+local function git(...)
+  local result = vim.system({ 'git', ... }, { cwd = root }):wait()
+  assert(result.code == 0, result.stderr)
+end
+first = start('change value', { capabilities = function() return { review = true } end }, function()
+  git('init', '--quiet', '--template=')
+  write('main', 'former staged value')
+  git('add', '--', 'main')
+  write('main', 'original')
+end)
+assert(vim.json.encode(first.body.context):find('former staged value', 1, true))
+-- The live buffer is unchanged. Only the staged image has been replaced.
+git('add', '--', 'main')
+local refreshed = propose(first)
+assert(not vim.json.encode(refreshed.body):find('former staged value', 1, true))
+assert(refreshed.body.stage == 'generate' and refreshed.body.targets[1].text == 'original')
+vim.cmd('LLMFE!')
+vim.fn.delete(root, 'rf')
+print('ok - restaging a live file invalidates its previous index evidence')

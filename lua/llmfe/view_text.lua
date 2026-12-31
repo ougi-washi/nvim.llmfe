@@ -105,6 +105,10 @@ end
 
 function M.layout(o, first, last, columns, gutter, overflow)
   local rows, added = {}, {}
+  if o.approval then
+    wrap(rows, { { o.approval, 'DiagnosticWarn' } }, columns, gutter, '+', 'DiagnosticWarn')
+    return rows, false
+  end
   local prefix, suffix, replacement = '', '', o.new
   if not o.linewise then
     prefix = vim.fn.getline(first + 1):sub(1, o.col)
@@ -157,6 +161,7 @@ function M.hint(o, page, pages, gutter, columns)
     -- Reserve the decision keys first, even in an eight-cell split.
     add(o.readonly and '↵ 🔒' or '↵ ✓', o.readonly and 'DiagnosticWarn' or 'Added')
     add('⌫ ✗', 'Removed')
+    if o.approval then add('+ scope', 'DiagnosticWarn', 1) end
     if o.issue then add(o.issue, 'DiagnosticWarn', 1) end
     add(o.index .. '/' .. o.total, 'Title', 1)
     local before_page = #fields + 1
@@ -167,7 +172,7 @@ function M.hint(o, page, pages, gutter, columns)
     if o.variants > 1 then
       add('Tab ' .. circled(o.variant) .. '/' .. circled(o.variants), 'Special', before_page)
     end
-    add(o.key .. ' ↻', 'DiagnosticInfo', before_page)
+    if not o.approval then add(o.key .. ' ↻', 'DiagnosticInfo', before_page) end
     add('Esc ⏸', 'Comment')
   end
   local gap = (used + 3 * (#fields - 1) + gutter <= columns) and '   ' or ' '

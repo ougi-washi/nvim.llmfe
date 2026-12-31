@@ -405,6 +405,7 @@ function View:show(o)
     if not o.stale and not self.small then
       self.rows, self.overflow =
         text.layout(o, self.first, self.last, columns, self.gutter, self.extra >= self.capacity)
+      if o.approval and #self.rows > self.capacity - self.extra then self.small = true end
       if self.overflow and #o.old > 0 then self.extra = 0 end
       self.capacity = self.capacity - self.extra
     end

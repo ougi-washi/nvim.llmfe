@@ -27,6 +27,55 @@ local function loaded(path)
   if buf > 0 and api.nvim_buf_is_loaded(buf) and api.nvim_buf_get_name(buf) == path then return buf end
 end
 
+-- Use the same source identity as project excerpts. This inspection reads
+-- only metadata and must be preceded by a scope check.
+function M.revision(path, buf)
+  buf = buf or loaded(path)
+  if buf then return ('b:%d:%d'):format(buf, api.nvim_buf_get_changedtick(buf)) end
+  local stat = vim.uv.fs_lstat(path)
+  if stat then return vim.fn.sha256(require('llmfe.inventory').stamp(stat)) end
+end
+
+-- Check the path even on a cache hit. A buffer's changedtick cannot detect
+-- replacement of the file (or an ancestor) by a symlink.
+function M.source(plan, t, previous)
+  local ok, err = allowed(plan, t)
+  if not ok then return nil, err end
+  local buf = t.buf or (t.span and t.span.buf) or (t.path ~= '' and loaded(t.path) or nil)
+  local revision, text, ft
+  local limit = math.max(plan.max_bytes or 0, 8 * 1024 * 1024)
+  if buf then
+    if not api.nvim_buf_is_loaded(buf) or api.nvim_buf_get_name(buf) ~= t.path or vim.bo[buf].buftype ~= '' then
+      return nil, 'buffer'
+    end
+    if vim.bo[buf].binary then return nil, 'binary' end
+    revision = M.revision(t.path, buf)
+    ft = vim.bo[buf].filetype
+    if previous and previous.revision == revision and previous.ft == ft then return previous end
+    if api.nvim_buf_get_offset(buf, api.nvim_buf_line_count(buf)) > limit + 1 then return nil, 'max_bytes' end
+    local lines = api.nvim_buf_get_lines(buf, 0, -1, true)
+    for _, line in ipairs(lines) do
+      if line:find('\n', 1, true) then return nil, 'binary' end
+    end
+    text = table.concat(lines, '\n')
+    if not scope.is_text(text) then return nil, 'binary' end
+  elseif t.kind == 'new' then
+    text, revision = '', 'absent'
+  else
+    if t.bind_absent or t.path == '' then return nil, 'buffer' end
+    revision = M.revision(t.path)
+    if not revision then return nil, 'missing' end
+    if previous and previous.revision == revision then return previous end
+    text, err = scope.read(t.path, limit)
+    if not text then return nil, err end
+  end
+  if (not ft or ft == '') and vim.g.did_load_filetypes and t.path ~= '' then
+    local matched, name = pcall(vim.filetype.match, { filename = t.path })
+    if matched and name then ft = name end
+  end
+  return { text = text, revision = revision, fingerprint = vim.fn.sha256(text), ft = ft, buf = buf }
+end
+
 -- A file-wide request doesn't know which rows to anchor until the reply.
 -- Record changed row ranges, never buffer contents. Drop the journal once
 -- the hunks have their own extmarks. Don't guess positions after a reload.
@@ -80,7 +129,7 @@ function M.release(plan)
   for _, t in ipairs(plan.targets) do unwatch(t) end
 end
 
-local function relocate(offset, length, changes)
+function M.relocate(offset, length, changes)
   if not changes or #changes == 0 then return offset, true end
   for _, event in ipairs(changes) do
     local first, last, delta = unpack(event)
@@ -95,6 +144,7 @@ local function relocate(offset, length, changes)
 end
 
 function M.snapshot(config, origin, plan)
+  plan.max_bytes = config.max_bytes
   local budget = config.max_bytes
   for i, t in ipairs(plan.targets) do
     t.id = 'file_' .. i
@@ -123,6 +173,14 @@ function M.snapshot(config, origin, plan)
     if not scope.is_text(t.text) then return nil, 'binary' end
     budget = budget - #t.text
     if budget < 0 then return nil, 'max_bytes' end
+    if t.kind == 'selection' then
+      local source, problem = M.source(plan, t)
+      if not source then return nil, problem end
+      t.source_fingerprint, t.source_revision = source.fingerprint, source.revision
+    else
+      t.source_fingerprint = vim.fn.sha256(t.text)
+      t.source_revision = M.revision(t.path, t.buf) or 'absent'
+    end
     if t.kind == 'file' and t.buf then watch(t) end
   end
   return true
@@ -153,7 +211,7 @@ local function anchor(hunks, target)
   for _, h in ipairs(hunks) do
     if h.target == target then
       local offset, stale = h.offset, changed
-      if changed and target.kind == 'file' then offset, stale = relocate(offset, #h.old, target.changes) end
+      if changed and target.kind == 'file' then offset, stale = M.relocate(offset, #h.old, target.changes) end
       local row = math.min(count, base.row + offset)
       if h.byte == nil then
         local finish = math.min(count, row + #h.old)
@@ -177,7 +235,9 @@ local function anchor(hunks, target)
         })
         if #h.old == 1 and h.old[1] == '' then h.neighbors = around(buf, row) end
       end
-      h.stale = stale
+      -- A response rejected before verification stays non-actionable even
+      -- if the text happens to match again when a paused review is opened.
+      h.stale = h.stale or stale
     end
   end
   unwatch(target)
@@ -211,17 +271,30 @@ function M.bind(plan, hunks, h, loaded_only)
   return t.buf
 end
 
+-- A transaction already has an authorized snapshot for every file. Its
+-- combined overlay checks the old bytes in one pass. Keep just position
+-- and insertion guards here to avoid repeating path I/O for every hunk.
+function M.position(h)
+  local span, reason = range.position(h.span)
+  if not span then return nil, reason end
+  local stale = h.stale
+  if span.linewise and (span.col ~= 0 or span.end_col ~= 0) then
+    -- Keep the original proposal blocked. A subsequent explicit refinement
+    -- must nevertheless address the complete lines returned by range.read.
+    stale, span.col, span.end_col = true, 0, 0
+  end
+  if h.neighbors and not vim.deep_equal(h.neighbors, around(span.buf, span.row)) then stale = true end
+  return span, stale
+end
+
 function M.current(plan, h)
   local ok, err = allowed(plan, h.target)
   if not ok then return nil, err end
-  local span, reason = range.position(h.span)
-  if not span then return nil, reason end
+  local span, stale = M.position(h)
+  if not span then return nil, stale end
   local success, lines = pcall(range.read, span)
   if not success then return nil, 'stale' end
-  local stale = h.stale or not vim.deep_equal(lines, h.old)
-  if span.linewise and (span.col ~= 0 or span.end_col ~= 0) then stale = true end
-  if h.neighbors and not vim.deep_equal(h.neighbors, around(span.buf, span.row)) then stale = true end
-  return span, stale, lines
+  return span, stale or not vim.deep_equal(lines, h.old), lines
 end
 
 function M.locked(buf) return vim.bo[buf].readonly or not vim.bo[buf].modifiable end
@@ -231,6 +304,8 @@ function M.apply(plan, hunks, index)
   local span, stale = M.current(plan, h)
   if not span then return nil, stale end
   if stale then return nil, 'stale' end
+  local name = h.target.relative
+  if name and name ~= '' and scope.ignored(plan.root, name, {}, false, true) then return nil, 'excluded' end
   if M.locked(span.buf) then return nil, 'readonly' end
   if api.nvim_get_current_buf() ~= span.buf then return nil, 'buffer' end
   -- An insertion can border a preceding change. Update its guard only
@@ -269,7 +344,7 @@ function M.refresh(h, span, old)
   if span.linewise then
     span.col, span.end_col = 0, 0
   end
-  h.old, h.stale, h.variants = old, false, {}
+  h.old, h.stale, h.variants, h.rebased = old, false, {}, true
   h.neighbors = #old == 0 and around(span.buf, span.row) or nil
   h.span = range.track(span)
 end

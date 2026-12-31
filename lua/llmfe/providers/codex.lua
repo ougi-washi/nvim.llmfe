@@ -394,7 +394,8 @@ local function adapter(server)
     return true
   end
   function a.capabilities()
-    return { model = true, effort = true, compact = true, fast = true, history = true }
+    return { model = true, effort = true, compact = true, fast = true, history = true,
+      structured = true, incremental = true }
   end
 
   function a.request(request, cb)
