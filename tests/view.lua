@@ -94,6 +94,48 @@ view:clear()
 assert(vim.deep_equal(original, maps()))
 assert(#marks() == 0 and fn.winnr('$') == 1)
 
+-- The launch line stays visible even if the proposed edit is off-screen.
+local origin = { buf = buf, row = 20, path = 'start' }
+local target = { buf = buf, row = 79, path = 'start' }
+view:progress(buf, origin.row, 'generating')
+view:ready(origin, target, 3, ',a')
+grid = screen()
+has(grid, '→ 80   ,a')
+has(grid, '◆')
+assert(not grid:find('generating', 1, true))
+local locators = marks()
+assert(#locators == 2 and locators[1][2] == 20 and locators[2][2] == 79)
+for _, m in ipairs(locators) do
+  assert(m[4].line_hl_group == 'LlmfeReady' and vim.trim(m[4].sign_text) == '◆')
+end
+view:ready(origin, origin, 3, ',a')
+has(screen(), '◆ 3   ,a')
+assert(#marks() == 1)
+view:ready(origin, { row = 7, path = 'next' }, 1, nil, 'stale')
+grid = screen()
+has(grid, '→ next:8')
+has(grid, '! stale')
+has(grid, ':LLMFE')
+
+local second = api.nvim_create_buf(false, true)
+api.nvim_buf_set_lines(second, 0, -1, false, { 'first', 'last' })
+target = { buf = second, row = 1, path = 'other' }
+view:ready(origin, target, 2, ',a')
+has(screen(), '→ other:2   ,a')
+api.nvim_buf_set_lines(second, 0, 0, false, { 'prepended' })
+assert(api.nvim_buf_get_extmarks(second, view.ns, 0, -1, {})[1][2] == 2)
+api.nvim_win_set_buf(win, second)
+has(screen(), '◆ 2   ,a')
+api.nvim_win_set_buf(win, buf)
+view:show(opts())
+assert(#api.nvim_buf_get_extmarks(second, view.ns, 0, -1, {}) == 0)
+view:ready(origin, target, 1, ',a')
+assert(vim.deep_equal(original, maps()))
+assert(#api.nvim_buf_get_extmarks(buf, view.signs, 0, -1, {}) == 0)
+api.nvim_buf_delete(second, { force = true })
+view:clear()
+assert(#marks() == 0 and vim.b.changedtick == tick)
+
 -- Exact byte-range preview, untouched surrounding text, retry and lock.
 local part = opts({
   linewise = false,

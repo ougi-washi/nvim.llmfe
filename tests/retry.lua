@@ -34,3 +34,30 @@ feed(',a<CR>')
 phase('idle')
 assert(#calls == 3 and vim.fn.getline(1) == 'call(different, untouched)')
 print('ok - visual retry without reselection, changed source invalidates retry')
+
+-- The cursor finishes at the bottom of a forward Visual selection. The
+-- persistent failure marker is at the top. Either line can retry it.
+local attempts = {}
+api.nvim_buf_set_lines(0, 0, -1, true, { 'before', 'first', 'second', 'after' })
+llmfe.setup({
+  provider = {
+    request = function(req, cb)
+      attempts[#attempts + 1] = req
+      cb('offline')
+    end,
+  },
+  context_bytes = 0,
+  memory = { persist = false },
+})
+feed('gg0jVj,acorrect<CR>')
+phase('error')
+assert(vim.fn.line('.') == 3)
+feed(',a<CR>')
+assert(vim.wait(1000, function() return #attempts == 2 and llmfe.status().phase == 'error' end, 5))
+feed('k,a<CR>')
+assert(vim.wait(1000, function() return #attempts == 3 end, 5))
+for _, attempt in ipairs(attempts) do
+  local target = attempt.targets[1]
+  assert(attempt.instruction == 'correct' and target.mode == 'lines' and target.text == 'first\nsecond')
+end
+print('ok - multiline retry from cursor and failure marker retains selection')

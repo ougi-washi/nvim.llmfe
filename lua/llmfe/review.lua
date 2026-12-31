@@ -30,10 +30,7 @@ function M:pause()
     return
   end
   if self.phase ~= 'review' then return end
-  self.phase = 'paused'
-  local h = self.hunks[self.index]
-  local span = range.position(h.span)
-  self.view:status(h.target.buf, span and span.row or 0, '● ' .. (#self.hunks - self.index + 1))
+  self:pending(self.issue)
 end
 
 function M:focus_changed()
@@ -54,18 +51,19 @@ function M:wait_at_cursor()
   self.phase, self.away, self.focus = 'generating', false, { here() }
   local buf, row = self:location()
   self.view:progress(buf, row, 'generating')
+  self.workspace:started(self)
 end
 
 function M:display(issue)
-  self.phase = 'switching'
+  self.phase, self.locator = 'switching', nil
   self.view:clear(true)
   local h = self.hunks[self.index]
   self:report(self.plan.root, h.evidence[h.variant].refs)
   local buf, reason = targets.bind(self.plan, self.hunks, h)
-  if not buf then return self:blocked(reason) end
-  if not switch(buf) then return self:blocked('buffer') end
+  if not buf then return self:pending(reason) end
+  if not switch(buf) then return self:pending('buffer') end
   local span, stale = targets.current(self.plan, h)
-  if not span then return self:blocked(stale) end
+  if not span then return self:pending(stale) end
   self.phase, self.stale, self.issue = 'review', stale, issue
   self.view:show({
     win = api.nvim_get_current_win(),
@@ -101,12 +99,7 @@ function M:display(issue)
       pause = function() self:pause() end,
     },
   })
-end
-
-function M:blocked(err)
-  self.phase, self.issue = 'paused', err
-  local _, buf, row = here()
-  self.view:status(buf, row, '! ' .. err .. '   ' .. self.config.key_hint .. ' ↻   :LLMFE!', 'DiagnosticWarn')
+  self.workspace:refresh()
 end
 
 local function excerpt(s, limit)

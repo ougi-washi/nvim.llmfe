@@ -2,29 +2,65 @@
 -- edit owns Normal-mode keys. Every other edit keeps its own moving marker.
 local api = vim.api
 local Editor = require('llmfe.editor')
+local locator = require('llmfe.locator')
+local range = require('llmfe.range')
 local Workspace = {}
 Workspace.__index = Workspace
 
 function Workspace:available()
-  local failed
   for _, edit in ipairs(self.edits) do
     if edit.phase == 'idle' and not edit.session.compacting then return edit end
-    if edit.phase == 'error' then failed = edit end
   end
-  if failed then return failed end
   local edit = Editor.new(self)
   self.edits[#self.edits + 1] = edit
   return edit
+end
+
+function Workspace:refresh()
+  if not self.group.suspended then locator.refresh(self) end
+end
+
+function Workspace:started(edit)
+  if not edit.order then
+    self.submitted = self.submitted + 1
+    edit.order = self.submitted
+  end
+  for _, item in ipairs(self.edits) do
+    if item.outcome and item.phase == 'idle' then
+      item.view:clear()
+      range.clear(item.ns)
+      item.outcome = nil
+    end
+  end
+  self:refresh()
+end
+
+function Workspace:jump()
+  local next_edit = self.next_review
+  if not next_edit or next_edit.phase ~= 'paused' or self.front.phase == 'switching' then return end
+  local mode = vim.fn.mode()
+  if mode:match('^[iR]') then
+    vim.cmd('stopinsert')
+  elseif mode:match('^[vV\22sS\19]') then
+    vim.cmd('normal! ' .. vim.keycode('<Esc>'))
+  elseif mode ~= 'n' then
+    return
+  end
+  if self.front ~= next_edit then self.front:pause() end
+  self.front = next_edit
+  next_edit:invoke()
 end
 
 function Workspace.new(config)
   local self = setmetatable({
     config = config,
     sequence = 0,
+    submitted = 0,
     edits = {},
     reports = {},
     group = {},
   }, Workspace)
+  self.bar = require('llmfe.statusline').new(function() self:jump() end)
   self.front = self:available()
   local group = api.nvim_create_augroup('Llmfe', { clear = true })
   local function on(events, fn)
@@ -32,6 +68,18 @@ function Workspace.new(config)
   end
   on({ 'BufLeave', 'WinLeave', 'InsertEnter', 'FocusLost' }, Editor.pause)
   on({ 'CursorMoved', 'CursorMovedI', 'TextChanged' }, Editor.focus_changed)
+  on('BufEnter', function()
+    if not self.next_review then return end
+    local path = api.nvim_buf_get_name(0)
+    for _, item in ipairs(self.edits) do
+      local h = item.phase == 'paused' and item.hunks and item.hunks[item.index]
+      if h and h.target.path == path then item:anchor_pending() end
+    end
+    self:refresh()
+  end)
+  on({ 'TextChanged', 'TextChangedI', 'TextChangedP' }, function()
+    if self.has_markers then self:refresh() end
+  end)
   on({ 'WinResized', 'VimResized' }, function(edit)
     if edit.phase == 'review' then edit.view:resize() end
   end)
@@ -40,6 +88,18 @@ function Workspace.new(config)
 end
 
 local function pointed(edit, buf, row, col)
+  local retry = edit.retry
+  if
+    retry
+    and retry.origin.selected
+    and vim.deep_equal(retry.focus, { api.nvim_get_current_win(), buf, row, col })
+  then
+    return true
+  end
+  if edit.locator then
+    local from, to = edit.locator.origin, edit.locator.target
+    if (from.buf == buf and from.row == row) or (to and to.buf == buf and to.row == row) then return true end
+  end
   local target, start, last, span = edit:location()
   if target ~= buf or row < start or row > last then return false end
   if not span or span.linewise or edit.stale then return true end
@@ -51,7 +111,11 @@ function Workspace:at_cursor(phase)
   local buf, pos = api.nvim_get_current_buf(), api.nvim_win_get_cursor(0)
   local best
   for _, edit in ipairs(self.edits) do
-    if edit.phase ~= 'idle' and (not phase or edit.phase == phase) and pointed(edit, buf, pos[1] - 1, pos[2]) then
+    if
+      (edit.phase ~= 'idle' or edit.outcome)
+      and (not phase or edit.phase == phase)
+      and pointed(edit, buf, pos[1] - 1, pos[2])
+    then
       if edit == self.front then return edit end
       if not best or (edit.request_id or 0) > (best.request_id or 0) then best = edit end
     end
@@ -74,16 +138,13 @@ function Workspace:invoke(instruction, explicit, command)
   local front = self.front
   if front.phase == 'switching' then return end
   front:focus_changed()
+  if self.has_markers then self:refresh() end
   local plain = not explicit and vim.fn.mode() == 'n'
+  if plain and command and not instruction and self.next_review then return self:jump() end
   if plain and front.phase == 'review' then return front:invoke(instruction) end
   local edit
   if plain and not instruction then
     edit = self:at_cursor('paused')
-    if not edit and command then
-      for _, item in ipairs(self.edits) do
-        if item.phase == 'paused' and (not edit or item == front) then edit = item end
-      end
-    end
     -- A manual edit can move a selected hunk while its preview is active.
     if not edit and front.phase == 'paused' and front.origin.selected and front.focus then
       local pos = api.nvim_win_get_cursor(0)
@@ -100,15 +161,8 @@ function Workspace:invoke(instruction, explicit, command)
     then
       edit = front
     end
-    edit = edit or self:at_cursor('error')
   end
-  if not edit then
-    if front.phase == 'error' then
-      edit = front
-    else
-      edit = self:available()
-    end
-  end
+  edit = edit or self:at_cursor('error') or self:available()
   if edit ~= front then front:pause() end
   self.front = edit
   edit:invoke(instruction, explicit)
@@ -120,6 +174,7 @@ function Workspace:reset(all)
     for _, edit in ipairs(self.edits) do edit:reset() end
     self.group.suspended = false
     for _, edit in ipairs(self.edits) do edit.session:drain() end
+    self:refresh()
   else
     self.front:focus_changed()
     self:current():reset()
@@ -132,7 +187,7 @@ function Workspace:forget()
   local group = self.group
   group.suspended = true
   for _, edit in ipairs(self.edits) do
-    local origin = edit.origin or (edit.retry and edit.retry.origin)
+    local origin = edit.origin or edit.outcome
     if origin and origin.root == root then edit:reset(true) end
   end
   for _, edit in ipairs(self.edits) do edit.session:detach(root) end
@@ -143,10 +198,12 @@ function Workspace:forget()
   for _, edit in ipairs(self.edits) do edit.session:drain() end
   if not ok then group.primary.warning = 'state' end
   if self.front.phase == 'idle' then self.front:flash(ok and '✓' or '! state') end
+  self:refresh()
 end
 
 function Workspace:close()
   self.group.suspended = true
+  self.bar:close()
   for _, edit in ipairs(self.edits) do edit:reset() end
   for _, edit in ipairs(self.edits) do edit.session:stop() end
   require('llmfe.project').forget()

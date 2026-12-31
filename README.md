@@ -66,12 +66,13 @@ make demo     # Neovim 0.12+ · offline · deterministic edits
 | `Tab` | Cycle proposals and their context |
 | `PgDn` / `PgUp` | Same change · accept or reject from any page |
 | `Esc` / leave change / insert | Pause · restore keys |
-| `,a` on `●` | Resume that review |
+| `,a` on `◆` | Jump from request line or resume at the proposed change |
 | `,a` elsewhere | Start another request |
+| Click `◆` in the statusline / `:LLMFE` | Open oldest waiting review in this window |
 | `! stale` → `,a` | Rebuild against live text |
 | `🔒` | Read-only · existing checkout mapping unchanged |
 | `u` / `:w` | Native undo / save |
-| `:LLMFE` / `:'<,'>LLMFE simplify` | Command alternative · optional range and instruction |
+| `:LLMFE simplify` / `:'<,'>LLMFE simplify` | Instruction · optional range |
 | `:LLMFEContext` | Inspect retrieved paths and line ranges |
 | `:LLMFE!` | Cancel current request · discard its remaining proposals |
 | `:LLMFE! all` | Cancel all requests · discard all remaining proposals |
@@ -91,10 +92,28 @@ preview / reject    extmarks only
 
 ```text
 ⠹  12   …  generating
-   36   …                 ● 2             ,a ↻
--  58   …
-+       …
-        1/1   ↵ ✓   ⌫ ✗   ,a ↻   Esc ⏸
+◆  36   …  → 80   ,a
+   37   …  ▌
+────────────────────────────────────────────────────
+⠹ 1   ◆ 3  cache.lua:80 ↗    cache.lua          37,1
+       └─ click / :LLMFE
+
+◆  80   …  ◆ 3   ,a
+```
+
+| Indicator | Lifetime |
+|---|---|
+| `⠹ 1` · blue tint | Running requests · `LlmfeProgress` |
+| `◆ 3` · green tint | Waiting changes · `LlmfeReady` · origin and destination |
+| `●` | Later change in the expanded review |
+| `∅ 0` | No changes · until next request |
+| `! timeout` | Retry at the marked line with `,a` · dismiss with `:LLMFE!` |
+| `✓ 3   ✗ 1` | Reviewed · 3 seconds |
+
+```text
+stay put    → open inline
+move away   → keep cursor · highlight request and proposed change
+Esc         → pause · restore both markers
 ```
 
 | Provider | Overlapping requests |
@@ -105,7 +124,6 @@ preview / reject    extmarks only
 
 ```text
 requests    no plugin cap · provider capacity and rate limits apply
-running     ⠋ ⠙ ⠹ ⠸   rotating sign · tinted line · LlmfeProgress
 review      one expanded change · background replies stay inline
 memory      shared project decisions · primary session saved for restart
 conflict    unrelated changes move anchors · overlapping edits rechecked

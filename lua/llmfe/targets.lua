@@ -184,12 +184,13 @@ local function anchor(hunks, target)
   return true
 end
 
-function M.bind(plan, hunks, h)
+function M.bind(plan, hunks, h, loaded_only)
   local t = h.target
   local ok, err = allowed(plan, t)
   if not ok then return nil, err end
   if not t.buf then
     local buf = loaded(t.path)
+    if not buf and loaded_only then return end
     if not buf then
       local previous = vim.fn.bufnr(t.path)
       buf = vim.fn.bufadd(t.path)

@@ -9,16 +9,17 @@ local timer
 local frames = { '⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏' }
 local frame = 1
 
-local function progress_color()
+local function line_color(group, hl, fallback, dark_bg, light_bg)
+  if next(api.nvim_get_hl(0, { name = group, create = false })) then return end
   local dark = vim.o.background == 'dark'
   local base = api.nvim_get_hl(0, { name = 'Normal', link = false }).bg or (dark and 0x14161b or 0xf5f5f5)
-  local tint = api.nvim_get_hl(0, { name = 'DiagnosticInfo', link = false }).fg or 0x539bf5
+  local tint = api.nvim_get_hl(0, { name = hl, link = false }).fg or fallback
   local bg = 0
   for _, unit in ipairs({ 1, 256, 65536 }) do
     local a, b = math.floor(base / unit) % 256, math.floor(tint / unit) % 256
     bg = bg + math.floor((5 * a + b) / 6) * unit
   end
-  api.nvim_set_hl(0, 'LlmfeProgress', { default = true, bg = bg, ctermbg = dark and 236 or 254 })
+  api.nvim_set_hl(0, group, { default = true, bg = bg, ctermbg = dark and dark_bg or light_bg })
 end
 
 local function stop_progress(self)
@@ -129,6 +130,10 @@ end
 function View:clear(keep_signs)
   stop_progress(self)
   if not keep_signs then clear_signs(self) end
+  if self.other_buf and api.nvim_buf_is_loaded(self.other_buf) then
+    api.nvim_buf_clear_namespace(self.other_buf, self.ns, 0, -1)
+  end
+  self.other_buf = nil
   local buf, maps = self.buf, self.maps
   local win = self.opts and self.opts.win
   self.buf, self.opts, self.maps, self.rows, self.tick = nil, nil, {}, nil, nil
@@ -168,12 +173,49 @@ function View:progress(buf, row, message)
     self:clear()
     self.buf = buf
     api.nvim__ns_set(self.ns, { wins = {} })
-    progress_color()
+    line_color('LlmfeProgress', 'DiagnosticInfo', 0x539bf5, 236, 254)
     active[self] = { inline = vim.wo.signcolumn == 'no' }
   end
   active[self].message = message
   draw_progress(self, row)
   if not timer then timer = fn.timer_start(90, animate, { ['repeat'] = -1 }) end
+end
+
+local function point(location)
+  if not location then return end
+  local buf, row = location.buf, math.max(0, location.row)
+  if not buf or not api.nvim_buf_is_loaded(buf) then return nil, row end
+  return buf, math.min(row, api.nvim_buf_line_count(buf) - 1)
+end
+
+function View:ready(origin, target, count, key, issue)
+  self:clear()
+  local source, start = point(origin)
+  local dest, row = point(target)
+  self.buf = source or dest
+  if not self.buf then return end
+  if source and source ~= dest then self.other_buf = dest end
+  api.nvim__ns_set(self.ns, { wins = {} })
+  line_color('LlmfeReady', 'DiagnosticOk', 0x55ce77, 22, 194)
+  local function label(buf, line, message)
+    local chunks = { { '  ' .. message, 'DiagnosticOk' } }
+    if issue then chunks[#chunks + 1] = { '   ! ' .. issue, 'DiagnosticWarn' } end
+    chunks[#chunks + 1] = { '   ' .. (key or ':LLMFE'), 'DiagnosticOk' }
+    api.nvim_buf_set_extmark(buf, self.ns, line, 0, {
+      line_hl_group = 'LlmfeReady',
+      sign_text = '◆',
+      sign_hl_group = 'DiagnosticOk',
+      virt_text = chunks,
+      virt_text_pos = 'eol',
+      hl_mode = 'combine',
+      priority = 50,
+    })
+  end
+  if source and target and (source ~= dest or start ~= row) then
+    local path = source ~= dest and target.path and fn.strtrans(target.path) .. ':' or ''
+    label(source, start, '→ ' .. path .. (row + 1))
+  end
+  if dest or not target then label(dest or source, row or start, '◆ ' .. count) end
 end
 
 function View:status(buf, row, message, hl)

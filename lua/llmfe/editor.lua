@@ -45,17 +45,14 @@ function Editor:reset(discard)
   self.origin, self.plan, self.hunks, self.index, self.decisions = nil, nil, nil, nil, nil
   self.applied, self.confirm, self.issue, self.stale = 0, nil, nil, nil
   self.retry, self.instruction, self.refs = nil, nil, nil
+  self.locator, self.outcome, self.order = nil, nil, nil
+  self.workspace:refresh()
 end
 
-function Editor:flash(message, hl, duration, origin)
+function Editor:flash(message, hl, duration)
   local token = self.serial
   local pos = api.nvim_win_get_cursor(0)
-  self.view:status(
-    origin and origin.buf or api.nvim_get_current_buf(),
-    origin and origin.row or pos[1] - 1,
-    message,
-    hl
-  )
+  self.view:status(api.nvim_get_current_buf(), pos[1] - 1, message, hl)
   vim.defer_fn(function()
     if self.serial == token then self.view:clear() end
   end, duration or 1400)
@@ -64,29 +61,51 @@ end
 function Editor:finish()
   local summary = ('✓ %d   ✗ %d'):format(self.applied, #self.decisions - self.applied)
   self:reset()
-  self:flash(summary, 'DiagnosticOk')
+  self:flash(summary, 'DiagnosticOk', 3000)
+end
+
+-- Empty responses and failures can arrive off-screen. Retain just a moving
+-- result marker after releasing the investigation and its target snapshots.
+function Editor:result(err)
+  local origin, instruction = self.origin, self.instruction
+  local live = origin and range.position(origin.span)
+  local buf = origin and origin.buf or api.nvim_get_current_buf()
+  local row = live and live.row or origin and origin.row or api.nvim_win_get_cursor(0)[1] - 1
+  self:reset()
+  if err then self.phase, self.issue = 'error', err end
+  if err and origin and instruction then
+    self.retry = { origin = origin, instruction = instruction, focus = self.focus }
+  end
+  self.outcome = { buf = buf, row = row, root = origin and origin.root, path = origin and origin.path }
+  if api.nvim_buf_is_loaded(buf) then
+    row = math.min(row, api.nvim_buf_line_count(buf) - 1)
+    self.outcome.span = range.track({ buf = buf, row = row, col = 0, end_row = row, end_col = 0 }, self.ns)
+    local message = err and ('! ' .. err .. '   ' .. self.config.key_hint .. ' ↻') or '∅ 0'
+    self.view:status(buf, row, message, err and 'DiagnosticWarn' or 'DiagnosticInfo')
+  end
+  self.workspace:refresh()
 end
 
 function Editor:error(err)
   err = compact_error(err)
-  if self.hunks then
-    if self:background() then return self:pending(err) end
-    return self:display(err)
-  end
-  local origin, instruction = self.origin, self.instruction
-  self:reset()
-  self.phase, self.issue = 'error', err
-  if origin and instruction then
-    self.retry = { origin = origin, instruction = instruction, focus = self.focus }
-  end
-  self:flash('! ' .. err .. '   ' .. self.config.key_hint .. ' ↻', 'DiagnosticWarn', 5000, origin)
+  if not self.hunks then return self:result(err) end
+  if self:background() then return self:pending(err) end
+  return self:display(err)
 end
 
 function Editor:pending(issue)
-  self.phase, self.issue = 'paused', issue
-  local count = self.hunks and (#self.hunks - self.index + 1) or 1
-  local buf, row = self:location()
-  self.view:status(buf, row, '● ' .. count)
+  self.phase, self.issue, self.locator = 'paused', issue, nil
+  self:anchor_pending()
+  self.workspace:refresh()
+end
+
+-- The user can visit a previously unopened target while a review is waiting.
+function Editor:anchor_pending()
+  local h = self.hunks and self.hunks[self.index]
+  if h and not h.span and not self.issue then
+    local _, reason = targets.bind(self.plan, self.hunks, h, true)
+    self.issue = reason
+  end
 end
 
 function Editor:receive(request_plan, revision, response, refs)
@@ -108,20 +127,14 @@ function Editor:receive(request_plan, revision, response, refs)
     evidence.refinement = vim.fn.strcharpart(request_plan.instruction, 0, 512)
     h.evidence[h.variant] = evidence
   elseif #proposals == 0 then
-    local origin = self.origin
-    self:reset()
-    return self:flash('∅', nil, nil, origin)
+    return self:result()
   else
     self.hunks, self.index = proposals, 1
     for _, h in ipairs(proposals) do
       h.evidence = { evidence }
     end
   end
-  if self:background() then
-    local h = self.hunks[self.index]
-    if h.target.buf and not h.span then targets.bind(self.plan, self.hunks, h) end
-    return self:pending()
-  end
+  if self:background() then return self:pending() end
   self:display()
 end
 
@@ -205,7 +218,7 @@ function Editor:revise(instruction)
   if not instruction then return end
   local h = self.hunks[self.index]
   local span, stale, lines = targets.current(self.plan, h)
-  if not span then return self:blocked(stale) end
+  if not span then return self:pending(stale) end
   local target = {
     id = h.target.id,
     relative = h.target.relative,
@@ -264,20 +277,22 @@ function Editor:invoke(instruction, explicit)
     and previous.root == origin.root
     and previous.buf == origin.buf
     and previous.path == origin.path
-  -- A failed visual request leaves Normal mode active. Reuse its exact
-  -- boundaries only at the same cursor and unchanged buffer revision.
+  -- A Visual retry can start at either the failure marker or the cursor
+  -- where the selection ended. Its buffer revision must still match.
   if
     matching
     and not instruction
     and not explicit
     and editing == 'n'
     and previous.tick == origin.tick
-    and vim.deep_equal(retry.focus, { origin.win, origin.buf, origin.row, origin.col })
+    and (previous.span.row == origin.row
+      or vim.deep_equal(retry.focus, { origin.win, origin.buf, origin.row, origin.col }))
   then
     origin.span = range.track(vim.deepcopy(previous.span))
     origin.text, origin.selected = previous.text, previous.selected
   end
   local same = matching
+    and previous.selected == origin.selected
     and previous.text == origin.text
     and previous.span.row == origin.span.row
     and previous.span.col == origin.span.col
@@ -298,7 +313,8 @@ end
 -- Resolve the status against the live anchor after unrelated changes.
 function Editor:location()
   local h = self.hunks and self.hunks[self.index]
-  local span = h and h.span or self.origin and self.origin.span
+  local origin = self.origin or self.outcome
+  local span = h and h.span or origin and origin.span
   local live = span and range.position(span)
   if live then
     local limit = api.nvim_buf_line_count(live.buf) - 1
@@ -306,6 +322,7 @@ function Editor:location()
     local last = math.min(limit, live.end_row - (live.linewise and 1 or 0))
     return live.buf, row, math.max(row, last), live
   end
+  if origin then return origin.buf, origin.row, origin.row end
   if self.focus then return self.focus[2], self.focus[3], self.focus[3] end
 end
 
