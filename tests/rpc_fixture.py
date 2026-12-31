@@ -28,6 +28,14 @@ elif mode == "codex":
     tid = "codex-test"
     sequence = 0
     injected = 0
+    scenario = sys.argv[2]
+    defaults = scenario in ("inherit", "standard", "fast-default")
+    priority = scenario in ("priority", "mismatch", "fast-default")
+    tiers = [{"id": "priority", "name": "Fast"}] if priority else []
+    if scenario == "conflicting":
+        tiers = [{"id": "default", "name": "Standard"}]
+    tier = "priority" if priority or scenario == "legacy" else None
+    returned = "default" if scenario == "mismatch" else "priority" if defaults else tier
 
     def event(method, **params):
         send({"method": method, "params": {"threadId": tid, **params}})
@@ -60,6 +68,7 @@ elif mode == "codex":
                 }
             )
         elif method == "model/list":
+            assert scenario not in ("inherit", "standard")
             if "cursor" not in p:
                 reply(data=[], nextCursor="next")
             else:
@@ -69,11 +78,16 @@ elif mode == "codex":
                             "id": "fixture",
                             "model": "fixture",
                             "isDefault": True,
+                            "serviceTiers": tiers,
+                            "additionalSpeedTiers": ["fast"]
+                            if scenario in ("legacy", "conflicting")
+                            else [],
                             "supportedReasoningEfforts": [{"reasoningEffort": "high"}],
                         }
                     ]
                 )
         elif method in ("thread/start", "thread/resume"):
+            assert p.get("serviceTier") == tier
             assert p["sandbox"] == "read-only" and p["approvalPolicy"] == "never"
             assert p["config"]["mcp_servers.test.enabled"] is False
             assert p["developerInstructions"] == "json" and p["cwd"] == os.getcwd()
@@ -86,12 +100,16 @@ elif mode == "codex":
             reply(
                 thread={"id": tid},
                 model="fixture",
+                serviceTier=returned,
                 cwd=os.getcwd(),
                 approvalPolicy="never",
                 sandbox={"type": "readOnly", "networkAccess": "unsafe" in sys.argv},
             )
         elif method == "turn/start":
-            assert p["threadId"] == tid and p["model"] == "fixture" and p["effort"] == "high"
+            assert p.get("serviceTier") == tier
+            assert p.get("serviceTierForTurn") == ("default" if scenario == "standard" else None)
+            assert p.get("model") == (None if scenario in ("inherit", "standard") else "fixture")
+            assert p["threadId"] == tid and p.get("effort") == (None if defaults else "high")
             assert p["outputSchema"]["type"] == "object" and p["sandboxPolicy"]["type"] == "readOnly"
             sequence += 1
             turn = str(sequence)
@@ -101,7 +119,13 @@ elif mode == "codex":
             if p["input"][0]["text"] == "wait":
                 continue
             if p["input"][0]["text"] == "approval":
-                send({"method": "item/commandExecution/requestApproval", "id": 9001, "params": {}})
+                send(
+                    {
+                        "method": "item/commandExecution/requestApproval",
+                        "id": 9001,
+                        "params": {},
+                    }
+                )
                 continue
             event(
                 "item/completed",

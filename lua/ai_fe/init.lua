@@ -27,6 +27,7 @@ local function validate(opts)
     check(name, opts[name] == nil or type(opts[name]) == 'string' and opts[name] ~= '')
   end
   check('key', opts.key == false or type(opts.key) == 'string')
+  check('fast', opts.fast == nil or type(opts.fast) == 'boolean')
   check('command', opts.command == nil or strings(opts.command) and #opts.command > 0)
   check('exclude', strings(opts.exclude))
   check('memory.persist', type(opts.memory.persist) == 'boolean')
@@ -86,6 +87,19 @@ function M.setup(options)
     function() editor:forget() end,
     { desc = 'Forget project memory' }
   )
+  vim.api.nvim_create_user_command('AIContext', function()
+    local rows = {}
+    for _, ref in ipairs(M.context()) do
+      rows[#rows + 1] = ('%s  %d–%d'):format(ref.path, ref.line, ref.last)
+    end
+    vim.api.nvim_echo({ { #rows > 0 and table.concat(rows, '\n') or '∅' } }, false, {})
+  end, { desc = 'Retrieved project ranges' })
+end
+
+function M.context()
+  if not editor then return {} end
+  local root = require('ai_fe.scope').root(vim.api.nvim_get_current_buf(), editor.config)
+  return vim.deepcopy(editor.reports[root] or {})
 end
 
 function M.status()

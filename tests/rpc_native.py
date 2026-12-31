@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -15,17 +16,17 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 REPO = Path(__file__).resolve().parents[1]
-ANSWER = '{"edits":[{"target":"file_1","before":"41","after":"42"}]}'
+ANSWER = '{"queries":[],"edits":[{"target":"file_1","before":"41","after":"42"}]}'
 
 
-def responses_api(index):
+def responses_api(index, answer):
     item = {
         "id": f"msg_{index}",
         "type": "message",
         "role": "assistant",
         "phase": "final_answer",
         "status": "completed",
-        "content": [{"type": "output_text", "text": ANSWER}],
+        "content": [{"type": "output_text", "text": answer}],
     }
     response = {
         "id": f"resp_{index}",
@@ -34,14 +35,22 @@ def responses_api(index):
         "usage": {"input_tokens": 50, "output_tokens": 5, "total_tokens": 55},
     }
     events = [
-        ("response.created", {"response": dict(response, status="in_progress", output=[])}),
+        (
+            "response.created",
+            {"response": dict(response, status="in_progress", output=[])},
+        ),
         (
             "response.output_item.added",
             {"item": dict(item, status="in_progress", content=[]), "output_index": 0},
         ),
         (
             "response.output_text.delta",
-            {"item_id": item["id"], "content_index": 0, "output_index": 0, "delta": ANSWER},
+            {
+                "item_id": item["id"],
+                "content_index": 0,
+                "output_index": 0,
+                "delta": answer,
+            },
         ),
         ("response.output_item.done", {"item": item, "output_index": 0}),
         ("response.completed", {"response": response}),
@@ -52,8 +61,8 @@ def responses_api(index):
     )
 
 
-def chat_completions(index, payload):
-    reply = ANSWER
+def chat_completions(index, payload, answer):
+    reply = answer
     if index == 3:
         # OpenCode validates section headings in its internal compaction reply.
         text = "\n".join(str(m["content"]) for m in payload["messages"])
@@ -76,7 +85,7 @@ def chat_completions(index, payload):
     return "".join(parts) + "data: [DONE]\n\n"
 
 
-def messages_api(index, payload):
+def messages_api(index, payload, answer):
     usage = {"input_tokens": 45, "output_tokens": 5}
     message = dict(
         id=f"msg_{index}",
@@ -91,12 +100,13 @@ def messages_api(index, payload):
     structured = any(tool.get("name") == "StructuredOutput" for tool in payload.get("tools", []))
     if structured and index != 3:
         block = dict(type="tool_use", id=f"toolu_{index}", name="StructuredOutput", input={})
-        delta = dict(type="input_json_delta", partial_json=ANSWER)
+        delta = dict(type="input_json_delta", partial_json=answer)
         stop = "tool_use"
     else:
         block = dict(type="text", text="")
         delta = dict(
-            type="text_delta", text="<summary>Preserve offline.lua.</summary>" if index == 3 else ANSWER
+            type="text_delta",
+            text="<summary>Preserve offline.lua.</summary>" if index == 3 else answer,
         )
         stop = "end_turn"
     events = [
@@ -104,7 +114,11 @@ def messages_api(index, payload):
         dict(type="content_block_start", index=0, content_block=block),
         dict(type="content_block_delta", index=0, delta=delta),
         dict(type="content_block_stop", index=0),
-        dict(type="message_delta", delta=dict(stop_reason=stop, stop_sequence=None), usage=usage),
+        dict(
+            type="message_delta",
+            delta=dict(stop_reason=stop, stop_sequence=None),
+            usage=usage,
+        ),
         dict(type="message_stop"),
     ]
     return "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events)
@@ -125,33 +139,44 @@ class FakeAPI(BaseHTTPRequestHandler):
         payload = json.loads(raw)
         tools = payload.get("tools", [])
         if self.server.route == "/v1/messages":
-            tools = [t for t in tools if t.get("name") not in ("StructuredOutput", "DeferredToolPlaceholder")]
+            tools = [
+                t for t in tools if t.get("name") not in ("StructuredOutput", "DeferredToolPlaceholder")
+            ]
         if gemini:
             tools = [t for t in tools if t != {"functionDeclarations": []}]
             if ":streamGenerateContent" not in self.path:
                 return self.send_error(400)
         self.server.instructions.append(b"targets[].text" in raw)
+        if self.server.route == "/v1/responses" and b"targets[].text" in raw:
+            self.server.tiers.append(payload.get("service_tier"))
         self.server.projects.append((b"project_alpha" in raw, b"project_beta" in raw))
         self.server.calls.append((bool(tools), b"offline.lua" in raw))
         index = len(self.server.calls)
+        answer = self.server.answers.get(index, ANSWER)
+        if index in (1, 2):
+            self.server.found.append(self.server.value.encode() in raw)
         if gemini:
             data = {
                 "candidates": [
                     {
                         "index": 0,
-                        "content": {"parts": [{"text": ANSWER}], "role": "model"},
+                        "content": {"parts": [{"text": answer}], "role": "model"},
                         "finishReason": "STOP",
                     }
                 ],
-                "usageMetadata": {"promptTokenCount": 12, "candidatesTokenCount": 4, "totalTokenCount": 16},
+                "usageMetadata": {
+                    "promptTokenCount": 12,
+                    "candidatesTokenCount": 4,
+                    "totalTokenCount": 16,
+                },
             }
             body = "data: " + json.dumps(data) + "\n\n"
         elif self.path == "/v1/responses":
-            body = responses_api(index)
+            body = responses_api(index, answer)
         elif self.server.route == "/v1/messages":
-            body = messages_api(index, payload)
+            body = messages_api(index, payload, answer)
         else:
-            body = chat_completions(index, payload)
+            body = chat_completions(index, payload, answer)
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Content-Length", str(len(body.encode())))
@@ -167,8 +192,17 @@ def test(name):
         tempfile.TemporaryDirectory(prefix="ai-fe-native-") as root,
         ThreadingHTTPServer(("127.0.0.1", 0), FakeAPI) as server,
     ):
+        source, path, value = [secrets.token_hex(10) for _ in range(3)]
+        server.value, server.found = value, []
+        query = dict(op="read", path=path, query="", line=1, count=0, offset=0)
+        proposal = dict(target="file_1", before=source, after=value)
+        server.answers = {
+            1: json.dumps(dict(queries=[query], edits=[])),
+            2: json.dumps(dict(queries=[], edits=[proposal])),
+        }
         server.calls = []
         server.instructions = []
+        server.tiers = []
         server.projects = []
         url = f"http://127.0.0.1:{server.server_port}/v1"
         # No inherited authentication, provider configuration or project hooks.
@@ -185,6 +219,9 @@ def test(name):
             "FIXTURE_API_KEY": "offline",
             "OPENCODE_DISABLE_MODELS_FETCH": "1",
             "ADAPTER": name,
+            "GRAPH_SOURCE": source,
+            "GRAPH_PATH": path,
+            "GRAPH_VALUE": value,
             "NO_PROXY": "127.0.0.1,localhost",
         }
         for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
@@ -206,7 +243,15 @@ def test(name):
                 baseUrl=url,
                 apiKey="offline",
                 api="openai-completions",
-                models=[dict(id="stub", name="Stub", contextWindow=32768, maxTokens=2048, reasoning=True)],
+                models=[
+                    dict(
+                        id="stub",
+                        name="Stub",
+                        contextWindow=32768,
+                        maxTokens=2048,
+                        reasoning=True,
+                    )
+                ],
             )
             (agent / "settings.json").write_text(
                 json.dumps(
@@ -221,7 +266,9 @@ def test(name):
         elif name == "acp":
             server.route = "/v1beta/models/"
             env.update(
-                GOOGLE_GEMINI_BASE_URL=url[:-3], GEMINI_API_KEY="offline", GEMINI_TELEMETRY_ENABLED="false"
+                GOOGLE_GEMINI_BASE_URL=url[:-3],
+                GEMINI_API_KEY="offline",
+                GEMINI_TELEMETRY_ENABLED="false",
             )
             config = Path(root, ".gemini", "settings.json")
             config.parent.mkdir(parents=True)
@@ -272,15 +319,23 @@ def test(name):
             subprocess.run(cmd, env=env, cwd=root, timeout=55, check=True)
         finally:
             server.shutdown()
-        assert all(server.instructions[:2]) and server.instructions[-1], (name, server.instructions)
+        assert server.found == [False, True], server.found
+        assert all(server.instructions[:2]) and server.instructions[-1], (
+            name,
+            server.instructions,
+        )
+        if name == "codex" and not env.get("AI_FE_NATIVE_DEFAULTS"):
+            assert server.tiers and set(server.tiers) == {"priority"}, server.tiers
         fresh = 2 if name == "acp" else 1
         assert server.projects[-fresh:] == [(False, False)] * fresh, server.projects
         assert server.calls[-fresh:] == [(False, False)] * fresh
         if name != "claude":
             assert all(server.instructions[-3 - fresh :]), (name, server.instructions)
-            assert server.projects[-3 - fresh : -fresh] == [(False, True), (True, False), (True, False)], (
-                server.projects
-            )
+            assert server.projects[-3 - fresh : -fresh] == [
+                (False, True),
+                (True, False),
+                (True, False),
+            ], server.projects
             assert not server.calls[-3 - fresh][1], server.calls
         if name == "acp":
             assert server.calls == [(False, False)] * 7, server.calls

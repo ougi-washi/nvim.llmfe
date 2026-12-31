@@ -42,9 +42,16 @@ make demo     # Neovim 0.12+ · offline · deterministic edits
     provider = "codex",
     model = "gpt-6.3-astra",  -- optional
     effort = "low",           -- optional
+    -- fast = true,           -- optional · Codex Fast
   },
 }
 ```
+
+| Codex speed | Behavior · independent of `effort` |
+|---|---|
+| Omit `fast` / `nil` | Inherit Codex settings |
+| `fast = true` | [Fast](https://learn.chatgpt.com/docs/agent-configuration/speed) · higher usage · `! fast` if unavailable |
+| `fast = false` | Request Standard for edit turns |
 
 ## Keys
 
@@ -55,7 +62,7 @@ make demo     # Neovim 0.12+ · offline · deterministic edits
 | `Enter` | Submit · confirm inferred scope |
 | `y` / `n` | Apply / reject → next change → next file in same window |
 | `,a` during review | Refine current change |
-| `Tab` | Cycle earlier proposals |
+| `Tab` | Cycle proposals and their context |
 | `PgDn` / `PgUp` | Oversized diff · accept on final page |
 | `Esc` / leave change / insert | Pause · restore keys |
 | `,a` while paused | Resume |
@@ -63,14 +70,44 @@ make demo     # Neovim 0.12+ · offline · deterministic edits
 | `🔒` | Read-only · existing checkout mapping unchanged |
 | `u` / `:w` | Native undo / save |
 | `:AI` / `:'<,'>AI simplify` | Command alternative · optional range and instruction |
-| `:AI!` | Cancel · discard remaining proposals |
-| `:AIForget` | Clear current project record · detach provider session |
+| `:AIContext` | Inspect retrieved paths and line ranges |
+| `:AI!` | Cancel investigation · discard remaining proposals |
+| `:AIForget` | Clear project record, retrieved ranges and cache · detach provider session |
 
 ```text
 preview / reject    extmarks only
 y                   buffer only · 1 undo step
 :w                  disk
 ```
+
+## Project context · on by default
+
+```text
+,a  →  ❯ instruction  ↵
+          │
+       ◌ searching     selection + instruction + previous references
+          │
+       ◌ generating ◄─────────────────────────┐
+          │                                  │
+          ├─ missing context → ◌ reading ────┘
+          │                    same session
+          ▼
+       inline diff  →  y / n
+```
+
+| Read | Edit |
+|---|---|
+| Permitted project text · any extension | Selection or cursor line |
+| Unsaved buffers take precedence | Explicit files / confirmed scope |
+| Ranked matches · multiple regions · dependencies | Named new file after confirmation |
+| `rg` or Lua fallback · optional LSP / Tree-sitter | Lookups never expand edit scope |
+
+```text
+! context   unresolved lookup or changed permissions → ,a retry
+! timeout   investigation deadline reached           → ,a retry
+```
+
+Model-selected follow-up reads · coverage varies · extra rounds cost time and tokens
 
 ## Scope
 
@@ -89,8 +126,7 @@ y                   buffer only · 1 undo step
 |---|---|
 | Root | `root` override → Git / Perforce → LSP → working directory / file directory |
 | Paths | Root-relative · no symlinks · existing parent for new files |
-| Discovery | `rg` or Git · ignored files skipped in glob search |
-| Context | Live buffers · nearby code · LSP · Tree-sitter · ripgrep |
+| Editable globs | `rg` or Git · ignored files skipped |
 | `#path` | Read-only literal · counts toward context budget |
 | `!glob` / `exclude` | Wins over editable targets and new context |
 | Inferred scope | Recognized file-type suffixes · editable confirmation |
@@ -104,12 +140,13 @@ require("ai_fe").setup({
   provider = "codex",
   model = nil,       -- provider default
   effort = nil,      -- provider default
+  fast = nil,        -- Codex · inherit speed
   root = nil,        -- path or function(bufnr) → path
   exclude = { "**/vendor/**", "**/generated/**", "**/.env*" },
   max_files = 50,
   max_bytes = 262144,
-  context_bytes = 32768,
-  timeout = 120000,  -- ms
+  context_bytes = 32768, -- retrieved text per round · 0 disables discovery and lookups
+  timeout = 120000,      -- ms · one deadline across all investigation rounds
   memory = {
     persist = true,
     compact = "after_review", -- false → local record only
@@ -139,17 +176,23 @@ session    lazy start → reuse → VimLeave → stop → resume when available
 projects   Codex / OpenCode / Pi / Gemini → one process · separate sessions
            Claude → process restart on project switch
 memory     stdpath("state")/ai_fe/ · private project JSON · 32 recent decisions
-           instructions + code excerpts + source fingerprints + session IDs
+           instructions + edit excerpts + file references + fingerprints + session IDs
+upgrade    v1 → v2 · preserve decisions · start fresh provider sessions
 review     ≥1 acceptance → reconcile live edits → compact once
-cache      stable prompt prefix · provider dependent
+cache      in-memory source cache · 8 MiB / 512 files · recheck before reuse
+           stable prompt prefix · provider dependent
 ```
 
 **Privacy**
 
-- Selected targets and bounded context → configured provider.
-- `memory.persist = false` → no plugin decision file.
-- Provider-owned history → provider settings. Exclusions apply to new input.
-- Native compaction may use additional model tokens.
+| Boundary | Behavior |
+|---|---|
+| Configured provider | Instructions, targets, recent decisions, permitted paths and excerpts |
+| Project reads | Skip ignored / excluded paths, symlinks, binary files and common credential files |
+| Embedded secrets | Best-effort detection · add sensitive paths to `exclude` |
+| Local records | `memory.persist = false` → no plugin decision file |
+| Provider history | Provider retention settings apply · exclusions affect new input |
+| Native compaction | May use additional model tokens |
 
 ## Custom Lua adapter
 
@@ -162,7 +205,7 @@ require("ai_fe").setup({
     end,
     resume = function(session_id) end,
     request = function(req, done)
-      -- req.id · req.system · req.schema · req.prompt · req.targets · req.instruction
+      -- req.id · req.round · req.system · req.schema · req.prompt · req.targets · req.instruction
       local t = req.targets[1]
       done(nil, { edits = { { target = t.id, before = t.text, after = t.text:upper() } } })
       -- done(error_code, proposal_or_json, session_id)
@@ -182,6 +225,35 @@ insert    include an unchanged anchor in before and after
 response  all edits validated before preview · no overlapping matches
 ```
 
+### Optional read-only queries
+
+```json
+{
+  "queries": [
+    {"op":"list","path":"","query":"","line":0,"count":0,"offset":0}
+  ],
+  "edits": []
+}
+```
+
+| Operation | Input |
+|---|---|
+| `list` | Directory `path` · `""` for root |
+| `find` | Filename fragment or glob in `query` |
+| `search` | Literal text in `query` |
+| `references` | Whole identifier in `query` |
+| `read` | File `path` · one-based `line` · `count` lines, 0 to end |
+| `expand` | File `path` · center `line` · `count` lines either side, default 50 |
+
+```text
+batch       ≤8 parallel queries · shared context_bytes · duplicates skipped
+round       same req.id → next req.round → results in decoded req.prompt
+paths       root-relative · optional subtree for find / search / references
+pages       20 results by default · ≤64 per page → offset = next_offset
+file pages  read from next_line · next_offset in bytes within that line
+proposal    queries = [] · edits only · earlier edits-only adapters supported
+```
+
 ## Verification
 
 ```sh
@@ -194,4 +266,5 @@ make live MODEL=/path/to/model.gguf LIVE_PROVIDER=pi
 
 ```vim
 :lua =require("ai_fe").status()
+:lua =require("ai_fe").context()
 ```

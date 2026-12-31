@@ -59,6 +59,7 @@ function M:display(issue)
   self.phase = 'switching'
   self.view:clear(true)
   local h = self.hunks[self.index]
+  self.reports[self.plan.root] = h.evidence[h.variant].refs
   local buf, reason = targets.bind(self.plan, self.hunks, h)
   if not buf then return self:blocked(reason) end
   if not switch(buf) then return self:blocked('buffer') end
@@ -121,6 +122,7 @@ function M:decide(accept)
     if not ok then return self:display(err ~= 'readonly' and err or nil) end
   end
   local proposed = table.concat(h.variants[h.variant], '\n')
+  local evidence = h.evidence[h.variant]
   local choice = {
     path = h.target.relative,
     instruction = excerpt(self.plan.instruction, 512),
@@ -128,7 +130,8 @@ function M:decide(accept)
     fingerprint = vim.fn.sha256(accept and proposed or table.concat(h.old, '\n')),
     before = excerpt(table.concat(h.old, '\n'), 192),
     after = excerpt(proposed, 192),
-    refinement = h.instructions and h.instructions[h.variant] or nil,
+    refinement = evidence.refinement,
+    references = #evidence.refs > 0 and require('ai_fe.memory').references(evidence.refs) or nil,
   }
   self.decisions[#self.decisions + 1] = choice
   self.session:record(self.origin.root, choice)

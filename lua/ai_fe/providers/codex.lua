@@ -58,9 +58,23 @@ local function overrides(cfg)
   return result
 end
 
+-- The current catalog calls the Fast service tier "priority". Older
+-- servers advertise only the display slug in additionalSpeedTiers.
+local function fast_tier(entry)
+  local tiers = entry.serviceTiers or {}
+  for _, tier in ipairs(tiers) do
+    if tier.id == 'priority' or tier.id == 'fast' then return tier.id end
+    if type(tier.id) == 'string' and tier.id ~= '' and (tier.name or ''):lower() == 'fast' then
+      return tier.id
+    end
+  end
+  if #tiers == 0 and vim.tbl_contains(entry.additionalSpeedTiers or {}, 'fast') then return 'priority' end
+end
+
 function M.new()
   local a = {}
   local config, cwd, proc, session, desired, model, settings
+  local tier
   local job, queued
   local serial, pending = 0, {}
 
@@ -83,6 +97,7 @@ function M.new()
   local function disconnect(reason)
     if proc then proc:stop() end
     proc, session, settings, model = nil, nil, nil, nil
+    tier = nil
     finish(reason)
   end
 
@@ -156,6 +171,8 @@ function M.new()
       outputSchema = req.schema,
       model = model,
       effort = config.effort,
+      serviceTier = tier,
+      serviceTierForTurn = config.fast == false and 'default' or nil,
       sandboxPolicy = { type = 'readOnly', networkAccess = false },
       approvalPolicy = 'never',
     }, function(result, err)
@@ -175,6 +192,7 @@ function M.new()
       approvalPolicy = 'never',
       config = settings,
       model = model,
+      serviceTier = tier,
       developerInstructions = job.request.system,
     }
     if desired then
@@ -201,6 +219,7 @@ function M.new()
         return disconnect('isolation')
       end
       if model and result.model ~= model then return disconnect('model') end
+      if tier and result.serviceTier ~= tier then return disconnect('fast') end
       session, desired = id, id
       submit()
     end)
@@ -217,6 +236,10 @@ function M.new()
               if opt.reasoningEffort == config.effort then match = true end
             end
             if not match then return disconnect('effort') end
+          end
+          if config.fast then
+            tier = fast_tier(entry)
+            if not tier then return disconnect('fast') end
           end
           model = entry.model
           return open_thread()
@@ -260,7 +283,7 @@ function M.new()
           local cfg = result.config
           settings = overrides(cfg)
           if not settings then return disconnect('isolation') end
-          if config.model or config.effort then
+          if config.model or config.effort or config.fast then
             return choose_model(config.model or (type(cfg.model) == 'string' and cfg.model or nil))
           end
           open_thread()
@@ -278,7 +301,9 @@ function M.new()
     config.root, cwd, session, desired = root, dir, nil, id
     return true
   end
-  function a.capabilities() return { model = true, effort = true, compact = true } end
+  function a.capabilities()
+    return { model = true, effort = true, compact = true, fast = true, history = true }
+  end
 
   function a.request(request, cb)
     if job then

@@ -22,6 +22,7 @@ for _, option in ipairs({
   { max_files = 1.5 },
   { memory = { compact = 'each' } },
   { model = 42 },
+  { fast = 'yes' },
   { command = 'unsafe' },
 }) do
   assert(not pcall(ai.setup, option), vim.inspect(option))

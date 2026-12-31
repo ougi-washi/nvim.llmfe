@@ -21,7 +21,8 @@ function driver.command(c, req)
     '--system-prompt',
     req.system,
     '--json-schema',
-    vim.json.encode(req.schema),
+    -- The process outlives this turn's editable target IDs.
+    vim.json.encode(req.session_schema or req.schema),
   })
   if cfg.model then vim.list_extend(argv, { '--model', cfg.model }) end
   if cfg.effort then

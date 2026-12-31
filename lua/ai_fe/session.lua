@@ -10,7 +10,20 @@ function Session:project(root)
   return self.projects[root]
 end
 
-function Session:history(root, exclude) return self:project(root):history(exclude) end
+function Session:history(root, exclude, project) return self:project(root):history(exclude, project) end
+
+function Session:references(root, exclude, targets)
+  local refs, related = {}, {}
+  for _, t in ipairs(targets) do
+    related[t.relative or ''] = true
+  end
+  for _, record in ipairs(self:history(root, exclude)) do
+    for _, ref in ipairs(record.references or {}) do
+      if ref.explicit or related[record.path] then refs[#refs + 1] = ref end
+    end
+  end
+  return memory.references(refs)
+end
 
 function Session:record(root, decision)
   if not self:project(root):append(decision) then self.warning = 'state' end
@@ -40,12 +53,12 @@ local function call(fn, ...)
   return true
 end
 
-function Session:open(root)
-  if self.root == root and self.adapter then return true end
+function Session:open(root, policy)
+  if self.root == root and self.policy == policy and self.adapter then return true end
   if self.adapter and self.adapter.switch_project then
-    local switched, err = call(self.adapter.switch_project, root, self:project(root):id())
+    local switched, err = call(self.adapter.switch_project, root, self:project(root):id(policy))
     if switched then
-      self.root = root
+      self.root, self.policy = root, policy
       return true
     end
     -- Only a still-draining interrupt requires replacing the process.
@@ -75,18 +88,22 @@ function Session:open(root)
       err = 'effort'
     elseif opts.model and not caps.model then
       err = 'model'
+    elseif opts.fast and not caps.fast then
+      err = 'fast'
     end
   end
   if err then
     call(a.stop)
     return nil, err
   end
-  local resumed, problem = call(a.resume, self:project(root):id())
+  local resumed, problem = call(a.resume, self:project(root):id(policy))
   if not resumed then
     call(a.stop)
     return nil, problem
   end
   self.adapter, self.root = a, root
+  self.retains_context = caps.history == true
+  self.policy = policy
   self.can_compact = caps.compact ~= false and type(a.compact) == 'function'
   return true
 end
@@ -121,7 +138,7 @@ function Session:request(root, request, cb)
     self.waiting = function() self:request(root, request, cb) end
     return
   end
-  local ready, err = self:open(root)
+  local ready, err = self:open(root, request.policy)
   if not ready then return cb(err) end
   local task = { id = request.id }
   self.task = task
@@ -129,7 +146,7 @@ function Session:request(root, request, cb)
     if self.task ~= task then return end
     self.task = nil
     release(task)
-    if not reason and not self:project(root):set_id(id) then self.warning = 'state' end
+    if not reason and not self:project(root):set_id(id, request.policy) then self.warning = 'state' end
     cb(reason, result, id)
   end
   task.timer = vim.defer_fn(function()

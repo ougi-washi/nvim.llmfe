@@ -62,8 +62,27 @@ function M.exclusions(base, extra)
   return result
 end
 
+-- Always apply this boundary, including to explicit references, unsaved
+-- buffers, and direct reads requested by the provider.
+local private = {}
+for part in
+  (
+    '.ssh .aws .gnupg .kube .azure .netrc .npmrc .pypirc .git-credentials .pgpass '
+    .. '.docker .password-store credentials credentials.json secrets.json secrets.yaml secrets.yml '
+    .. 'id_rsa id_dsa id_ecdsa id_ed25519 auth.json .codex .claude .gemini'
+  ):gmatch('%S+')
+do
+  private[part] = true
+end
+local extensions = { pem = true, key = true, p12 = true, pfx = true, jks = true, keystore = true }
 local function restriction(name, exclude)
-  if not safe(name) or ('/' .. name .. '/'):find('/.git/', 1, true) then return 'path' end
+  if not safe(name) then return 'path' end
+  for part in name:lower():gmatch('[^/]+') do
+    if part == '.git' then return 'path' end
+    if private[part] or part:match('^%.env') or extensions[part:match('%.([^.]*)$')] then
+      return 'excluded'
+    end
+  end
   local deny = compile(exclude)
   if not deny then return 'scope' end
   if matches(deny, name) then return 'excluded' end
@@ -71,9 +90,25 @@ end
 
 function M.excluded(name, exclude) return restriction(name, exclude) ~= nil end
 
+local function state_path(path)
+  local state = vim.fn.stdpath('state') .. '/ai_fe'
+  if path == state or relative(state, path) then return true end
+  local canonical = uv.fs_realpath(state)
+  return canonical and (canonical == path or relative(canonical, path))
+end
+
+function M.directory(root, name, exclude)
+  if name == '' then return root end
+  if restriction(name, exclude) or matches(compile(exclude), name .. '/') then return end
+  local path = vim.fs.joinpath(root, name)
+  if state_path(path) or uv.fs_realpath(path) ~= path then return end
+  if (uv.fs_lstat(path) or {}).type == 'directory' then return path end
+end
+
 function M.allowed(root, path, exclude, new)
   local reason = restriction(relative(root, path), exclude)
   if reason then return false, reason end
+  if state_path(path) then return false, 'excluded' end
   local info, _, code = uv.fs_lstat(path)
   if info and info.type == 'link' then return false, 'symlink' end
   if new then
@@ -102,7 +137,11 @@ function M.read(path, limit, bind_absent)
     if vim.bo[buf].buftype ~= '' then return nil, 'buffer' end
     if vim.bo[buf].binary then return nil, 'binary' end
     if api.nvim_buf_get_offset(buf, api.nvim_buf_line_count(buf)) > limit + 1 then return nil, 'max_bytes' end
-    text = table.concat(api.nvim_buf_get_lines(buf, 0, -1, true), '\n')
+    local lines = api.nvim_buf_get_lines(buf, 0, -1, true)
+    for _, line in ipairs(lines) do
+      if line:find('\n', 1, true) then return nil, 'binary' end
+    end
+    text = table.concat(lines, '\n')
   else
     if not info then return nil, 'missing' end
     -- A normalized byte can span CRLF. Count the BOM and final CRLF here,
@@ -163,8 +202,8 @@ end
 
 -- rg cannot list a name that only exists in Neovim. Check the same ignore
 -- files for those names, using git check-ignore for a real Git worktree.
-local function ignored(root, name, rules, git)
-  if ('/' .. name):find('/%.') then return true end
+local function ignored(root, name, rules, git, hidden)
+  if not hidden and ('/' .. name):find('/%.') then return true end
   local dir, blocked = root, false
   while true do
     if rules[dir] == false then return true end
@@ -173,8 +212,9 @@ local function ignored(root, name, rules, git)
       local sources = git and { '.ignore', '.rgignore' } or { '.gitignore', '.ignore', '.rgignore' }
       for _, file in ipairs(sources) do
         local path = vim.fs.joinpath(dir, file)
-        if uv.fs_lstat(path) then
-          local data = M.read(path, 1024 * 1024)
+        local exists = uv.fs_lstat(path)
+        if exists or vim.fn.bufloaded(path) == 1 then
+          local data = M.read(path, 1024 * 1024, not exists)
           if not data then
             rules[dir] = false
             return true
@@ -203,6 +243,7 @@ local function ignored(root, name, rules, git)
     dir, name = vim.fs.joinpath(dir, head), tail
   end
 end
+M.ignored = ignored
 
 local function add_unsaved(plan, limit, include, deny, seen, cb)
   local dotgit = vim.fs.joinpath(plan.root, '.git')

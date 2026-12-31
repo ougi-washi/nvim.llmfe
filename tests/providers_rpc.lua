@@ -37,13 +37,18 @@ print('ok - NDJSON split UTF-8, framing failure + shutdown')
 local function adapter(name, opts)
   opts = opts or {}
   local a = require('ai_fe.providers.' .. name).new()
-  a.start({
+  local settings = {
     root = tmp .. '/project',
     timeout = 1500,
     command = command(name, opts.arg),
     model = opts.model or 'fixture',
     effort = opts.effort or 'high',
-  })
+    fast = opts.fast,
+  }
+  if opts.defaults then
+    settings.model, settings.effort = nil, nil
+  end
+  a.start(settings)
   a.resume(opts.id)
   return a
 end
@@ -103,6 +108,31 @@ c:stop()
 check_error('codex', { model = 'unknown' }, 'model')
 check_error('codex', { effort = 'unknown' }, 'effort')
 check_error('codex', { arg = 'unsafe' }, 'isolation')
+check_error('codex', { fast = true }, 'fast')
+check_error('codex', { fast = true, arg = 'mismatch' }, 'fast')
+check_error('codex', { fast = true, arg = 'conflicting' }, 'fast')
+check_error('codex', { fast = true, arg = 'priority', effort = 'unknown' }, 'effort')
+check_error('codex', { fast = true, arg = 'priority', model = 'unknown' }, 'model')
+for _, mode in ipairs({ 'priority', 'legacy' }) do
+  local quick = adapter('codex', { fast = true, arg = mode, id = 'codex-test' })
+  local problem, answer = run(quick, 1)
+  assert(not problem and vim.json.decode(answer).sequence == 11, problem)
+  assert(not run(quick, 2))
+  quick:stop()
+end
+for _, opts in ipairs({
+  { arg = 'inherit', defaults = true },
+  { arg = 'standard', defaults = true, fast = false },
+  { arg = 'fast-default', defaults = true, fast = true },
+}) do
+  local implicit = adapter('codex', opts)
+  for i = 1, 2 do
+    local problem, output = run(implicit, i)
+    assert(not problem and vim.json.decode(output).sequence == i, opts.arg .. ': ' .. tostring(problem))
+  end
+  implicit:stop()
+end
+print('ok - Codex Fast, standard, inherited speed, missing and mismatched tiers')
 print('ok - Codex handshake, 20 turns / 1 PID, resume, compact, cancel, permissions + model checks')
 
 -- Feed the actual HTTP parser in pieces without requiring a network sandbox

@@ -3,7 +3,8 @@ local scope = require('ai_fe.scope')
 local range = require('ai_fe.range')
 local targets = require('ai_fe.targets')
 local patch = require('ai_fe.patch')
-local prompt = require('ai_fe.prompt')
+local investigation = require('ai_fe.investigation')
+local project = require('ai_fe.project')
 local Editor = require('ai_fe.review')
 Editor.__index = Editor
 
@@ -24,6 +25,7 @@ function Editor.new(config)
     serial = 0,
     view = require('ai_fe.view').new(),
     session = require('ai_fe.session').new(config),
+    reports = {},
   }, Editor)
   local group = api.nvim_create_augroup('AiFe', { clear = true })
   local function on(events, fn)
@@ -52,13 +54,14 @@ function Editor:reset(discard)
   self:cleanup_new()
   range.clear()
   self.origin, self.plan, self.hunks, self.index, self.decisions = nil, nil, nil, nil, nil
-  self.applied, self.confirm, self.issue, self.stale, self.context = 0, nil, nil, nil, nil
+  self.applied, self.confirm, self.issue, self.stale = 0, nil, nil, nil
   self.retry, self.instruction = nil, nil
 end
 
 function Editor:close()
   self:reset()
   self.session:stop()
+  project.forget()
 end
 
 function Editor:flash(message, hl, duration, origin)
@@ -102,9 +105,10 @@ function Editor:pending(issue)
   self.view:status(self.focus[2], self.focus[3], '● ' .. count)
 end
 
-function Editor:receive(request_plan, revision, response)
+function Editor:receive(request_plan, revision, response, refs)
   local proposals, err = patch.build(request_plan.targets, response, self.config.max_bytes)
   if not proposals then return self:error(err) end
+  local evidence = { refs = refs, references = request_plan.references }
   if revision then
     if not proposals[1] then return self:error('empty') end
     local h = self.hunks[self.index]
@@ -112,44 +116,59 @@ function Editor:receive(request_plan, revision, response)
     if not span or not vim.deep_equal(live, revision.lines) then return self:error('stale') end
     if stale then
       targets.refresh(h, span, live)
-      h.instructions = nil
+      h.evidence = {}
     end
     local updated = proposals[1].variants[1]
     h.variants[#h.variants + 1] = updated
     h.variant = #h.variants
-    h.instructions = h.instructions or {}
-    h.instructions[h.variant] = vim.fn.strcharpart(request_plan.instruction, 0, 512)
-    h.references = request_plan.references
+    evidence.refinement = vim.fn.strcharpart(request_plan.instruction, 0, 512)
+    h.evidence[h.variant] = evidence
   elseif #proposals == 0 then
     local origin = self.origin
     self:reset()
     return self:flash('∅', nil, nil, origin)
   else
     self.hunks, self.index = proposals, 1
+    for _, h in ipairs(proposals) do
+      h.evidence = { evidence }
+    end
   end
   if self:background() then return self:pending() end
   self:display()
 end
 
-function Editor:send(plan, revision)
-  local serial = self.serial
-  local history = self.session:history(plan.root, self.plan.exclude)
-  local request = prompt.build(serial, plan, self.context or {}, history, revision, self.config.memory)
-  self.session:request(plan.root, request, function(err, response)
-    if self.serial ~= serial then return end
-    if err then return self:error(err) end
-    self:receive(plan, revision, response)
-  end)
-end
-
 function Editor:collect(origin, plan, revision)
   local serial = self.serial
-  self.cancel_io = require('ai_fe.context').collect(self.config, origin, plan, function(context, err)
+  plan.request_id = serial
+  plan.hints = plan.hints or self.session:references(plan.root, plan.exclude, plan.targets)
+  local function progress(stage, refs)
     if self.serial ~= serial then return end
-    self.cancel_io, self.context = nil, context
-    if err then return self:error(err) end
-    self:send(plan, revision)
-  end)
+    self.reports[plan.root] = refs
+    local msg = '◌ ' .. stage
+    if stage == 'generating' and #refs > 0 then
+      local files = {}
+      for _, ref in ipairs(refs) do
+        files[ref.path] = true
+      end
+      msg = msg .. ' · ' .. vim.tbl_count(files)
+    end
+    self.view:status(self.focus[2], self.focus[3], msg)
+  end
+  self.cancel_io = investigation.start(
+    self.config,
+    self.session,
+    origin,
+    plan,
+    revision,
+    progress,
+    function(err, response, refs)
+      if self.serial ~= serial then return end
+      self.cancel_io = nil
+      self.reports[plan.root] = refs
+      if err then return self:error(err) end
+      self:receive(plan, revision, response, refs)
+    end
+  )
 end
 
 function Editor:prepare(plan)
@@ -208,6 +227,7 @@ function Editor:revise(instruction)
   }
   if #target.text > self.config.max_bytes then return self:display('max_bytes') end
   if not scope.is_text(target.text) or not scope.is_text(instruction) then return self:display('binary') end
+  local evidence = h.evidence[h.variant]
   self.serial = self.serial + 1
   self:wait_at_cursor()
   local origin = {
@@ -224,7 +244,8 @@ function Editor:revise(instruction)
     targets = { target },
     root = self.plan.root,
     exclude = self.plan.exclude,
-    references = vim.deepcopy(h.references or self.plan.references or {}),
+    references = vim.deepcopy(evidence.references or {}),
+    hints = evidence.refs,
   }, {
     lines = lines,
     previous = table.concat(h.variants[h.variant], '\n'),
@@ -280,6 +301,10 @@ end
 
 function Editor:forget()
   local root = scope.root(api.nvim_get_current_buf(), self.config)
+  if root then
+    self.reports[root] = nil
+    project.forget(root)
+  end
   if self.origin and self.origin.root ~= root then
     if not root or not self.session:forget(root) then self.session.warning = 'state' end
     return

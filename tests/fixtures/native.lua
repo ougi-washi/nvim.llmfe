@@ -1,7 +1,8 @@
 local name = vim.env.ADAPTER
 local system, launches = vim.system, 0
 vim.system = function(...)
-  launches = launches + 1
+  local cmd = select(1, ...)
+  if cmd[1] ~= 'rg' and cmd[1] ~= 'git' then launches = launches + 1 end
   return system(...)
 end
 local models = {
@@ -16,6 +17,7 @@ local function open(id)
   local config = { root = vim.env.HOME, timeout = 8000, max_bytes = 262144 }
   if not vim.env.AI_FE_NATIVE_DEFAULTS then
     config.effort = name == 'codex' and 'low' or name ~= 'acp' and 'high' or nil
+    config.fast = name == 'codex' or nil
     config.model = models[name]
   end
   a.start(config)
@@ -38,16 +40,46 @@ local function edit(a, id)
   local targets = { { id = 'file_1', relative = 'example.lua', text = 'return 41', linewise = true } }
   local marker = id == 6 and 'project_fresh' or id == 4 and 'project_beta' or 'project_alpha'
   local plan = { targets = targets, instruction = marker .. ' replace 41 with 42' }
-  local request = require('ai_fe.prompt').build(id, plan, {}, {}, nil, {})
+  local request = require('ai_fe.prompt').build(id, plan, {}, {}, nil, {}, { results = {} })
   local output, session = await(function(cb) a.request(request, cb) end)
-  local changes = assert(require('ai_fe.patch').build(targets, output, 262144))
+  local parsed = assert(require('ai_fe.lookup').decode(output, 262144))
+  local changes = assert(require('ai_fe.patch').build(targets, parsed.proposal, 262144))
   assert(session and #changes == 1 and changes[1].variants[1][1] == 'return 42')
   return session
 end
 
 local first = open()
-local id = edit(first, 1)
-assert(id == edit(first, 2))
+-- A generated, extension-free dependency is discoverable only by asking
+-- the editor for it. Both protocol rounds must use one native session.
+local ai, id, rounds = require('ai_fe'), nil, 0
+local root = vim.fn.tempname()
+vim.fn.mkdir(root, 'p')
+local source, dep = vim.env.GRAPH_SOURCE, vim.env.GRAPH_PATH
+vim.fn.writefile({ source }, root .. '/input')
+vim.fn.writefile({ vim.env.GRAPH_VALUE }, root .. '/' .. dep)
+vim.cmd.edit(root .. '/input')
+ai.setup({
+  root = root,
+  memory = { persist = false },
+  provider = {
+    capabilities = first.capabilities,
+    request = function(req, cb)
+      rounds = rounds + 1
+      if rounds > 1 then assert(#vim.json.decode(req.prompt).context == 0, 'replayed native context') end
+      first.request(req, function(err, answer, session)
+        assert(session and (not id or id == session), err or 'session changed')
+        id = session
+        cb(err, answer, session)
+      end)
+    end,
+  },
+})
+ai.edit('project_alpha ' .. source)
+assert(vim.wait(20000, function() return ai.status().phase ~= 'generating' end, 5))
+assert(ai.status().phase == 'review' and rounds == 2, vim.inspect(ai.status()))
+vim.api.nvim_feedkeys('y', 'mx', false)
+assert(vim.fn.getline(1) == vim.env.GRAPH_VALUE and vim.fn.readfile(root .. '/input')[1] == source)
+vim.fn.delete(root, 'rf')
 if first.compact then
   await(function(cb) first.compact('[{"path":"offline.lua","accepted":true}]', cb) end)
 end

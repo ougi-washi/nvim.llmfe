@@ -261,7 +261,7 @@ function M.new()
     config.root, cwd, session, desired = root, dir, nil, id
     return true
   end
-  function a.capabilities() return { model = true, effort = true, compact = true } end
+  function a.capabilities() return { model = true, effort = true, compact = true, history = true } end
 
   function a.request(request, cb)
     if job then

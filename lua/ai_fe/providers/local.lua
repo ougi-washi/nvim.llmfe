@@ -31,12 +31,21 @@ function M.new()
 
   local function submit()
     local req = job.request
+    local messages = { { role = 'system', content = req.system }, { role = 'user', content = req.prompt } }
+    if req.lookup then
+      local body = vim.json.decode(req.prompt)
+      local results = body.results
+      body.results = nil
+      messages[2].content = vim.json.encode(body)
+      messages[3] = { role = 'assistant', content = req.lookup }
+      messages[4] = { role = 'user', content = vim.json.encode({ results = results }) }
+    end
     api('/chat/completions', {
       model = model,
       stream = false,
       temperature = 0,
       reasoning_effort = cfg.effort,
-      messages = { { role = 'system', content = req.system }, { role = 'user', content = req.prompt } },
+      messages = messages,
       response_format = {
         type = 'json_schema',
         json_schema = { name = 'editor_proposals', strict = true, schema = req.schema },
