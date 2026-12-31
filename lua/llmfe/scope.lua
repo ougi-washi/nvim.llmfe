@@ -1,5 +1,4 @@
 local api, uv = vim.api, vim.uv
-local state = require('llmfe.state')
 local M = {}
 
 local lpeg = vim.lpeg
@@ -91,15 +90,11 @@ end
 
 function M.excluded(name, exclude) return restriction(name, exclude) ~= nil end
 
-local function inside(dir, path)
-  if path == dir or relative(dir, path) then return true end
-  local canonical = uv.fs_realpath(dir)
-  return canonical and (canonical == path or relative(canonical, path))
-end
-
 local function state_path(path)
-  local dir, previous = state.paths()
-  return inside(dir, path) or inside(previous, path)
+  local state = vim.fn.stdpath('state') .. '/llmfe'
+  if path == state or relative(state, path) then return true end
+  local canonical = uv.fs_realpath(state)
+  return canonical and (canonical == path or relative(canonical, path))
 end
 
 function M.directory(root, name, exclude)

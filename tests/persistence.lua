@@ -29,14 +29,6 @@ end
 
 local stage = tonumber(vim.env.LLMFE_STAGE)
 local path = vim.fn.stdpath('state') .. '/llmfe/' .. vim.fn.sha256(root) .. '.json'
-local previous = vim.fn.stdpath('state') .. '/ai_fe'
-if stage == 2 then
-  -- Simulate upgrading a project that already has decisions and a provider session.
-  assert(uv.fs_rename(vim.fs.dirname(path), previous))
-  local workspace = previous .. '/work/' .. vim.fn.sha256(root)
-  vim.fn.mkdir(workspace, 'p', 448)
-  assert(require('llmfe.providers.process').workspace(root) == workspace)
-end
 local function records()
   assert(bit.band(uv.fs_stat(path).mode, 511) == 384)
   return vim.json.decode(table.concat(vim.fn.readfile(path), '\n')).decisions
@@ -79,7 +71,6 @@ if stage == 1 then
 elseif stage == 2 then
   assert(resumed == 'persisted-id')
   assert(#submitted.decisions == 2 and submitted.decisions[1].live == 'first')
-  assert(#records() == 2 and not uv.fs_lstat(previous .. '/' .. vim.fs.basename(path)))
   vim.cmd('LLMFEForget')
   assert(not uv.fs_lstat(path))
 else

@@ -182,8 +182,6 @@ projects   Codex / OpenCode / Pi / Gemini → one process · separate sessions
            Claude → process restart on project switch
 memory     stdpath("state")/llmfe/ · private project JSON · 32 recent decisions
            instructions + edit excerpts + file references + fingerprints + session IDs
-rename     migrate on first use · retain existing provider working directories for resume
-upgrade    v1 → v2 · preserve decisions · start fresh provider sessions
 review     ≥1 acceptance → reconcile live edits → compact once
 cache      in-memory source cache · 8 MiB / 512 files · recheck before reuse
            stable prompt prefix · provider dependent

@@ -34,7 +34,7 @@ elif mode == "codex":
     tiers = [{"id": "priority", "name": "Fast"}] if priority else []
     if scenario == "conflicting":
         tiers = [{"id": "default", "name": "Standard"}]
-    tier = "priority" if priority or scenario == "legacy" else None
+    tier = "priority" if priority or scenario == "additionalSpeedTiers" else None
     returned = "default" if scenario == "mismatch" else "priority" if defaults else tier
 
     def event(method, **params):
@@ -80,7 +80,7 @@ elif mode == "codex":
                             "isDefault": True,
                             "serviceTiers": tiers,
                             "additionalSpeedTiers": ["fast"]
-                            if scenario in ("legacy", "conflicting")
+                            if scenario in ("additionalSpeedTiers", "conflicting")
                             else [],
                             "supportedReasoningEfforts": [{"reasoningEffort": "high"}],
                         }

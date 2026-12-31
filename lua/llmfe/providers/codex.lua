@@ -58,8 +58,7 @@ local function overrides(cfg)
   return result
 end
 
--- The current catalog calls the Fast service tier "priority". Older
--- servers advertise only the display slug in additionalSpeedTiers.
+-- Prefer explicit service tiers when both catalog fields are present.
 local function fast_tier(entry)
   local tiers = entry.serviceTiers or {}
   for _, tier in ipairs(tiers) do

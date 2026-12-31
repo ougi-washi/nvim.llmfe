@@ -1,5 +1,4 @@
 local uv = vim.uv
-local state = require('llmfe.state')
 local M = {}
 local Record = {}
 Record.__index = Record
@@ -15,19 +14,17 @@ local function read(path)
   if
     ok
     and type(value) == 'table'
-    and (value.version == 1 or value.version == 2)
+    and value.version == 2
     and vim.islist(value.decisions)
     and type(value.sessions) == 'table'
   then
-    if value.version == 1 then
-      value.sessions, value.version = vim.empty_dict(), 2
-    end
     return value
   end
 end
 
 function M.open(root, config)
-  local dir, file = state.record(root, config.memory.persist)
+  local dir = vim.fn.stdpath('state') .. '/llmfe'
+  local file = dir .. '/' .. vim.fn.sha256(root) .. '.json'
   local data = config.memory.persist and read(file) or nil
   local name = type(config.provider) == 'string' and config.provider or 'custom'
   local profile = vim.fn.sha256(vim.json.encode({
@@ -138,12 +135,7 @@ function Record:append(decision)
 end
 
 function Record:forget()
-  for _, dir in ipairs({ state.paths() }) do
-    local path = dir .. '/' .. vim.fs.basename(self.path)
-    if (uv.fs_lstat(dir) or {}).type == 'directory' and uv.fs_lstat(path) and not uv.fs_unlink(path) then
-      return nil, 'state'
-    end
-  end
+  if uv.fs_lstat(self.path) and not uv.fs_unlink(self.path) then return nil, 'state' end
   return true
 end
 

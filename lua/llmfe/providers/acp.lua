@@ -67,9 +67,7 @@ end
 -- Gemini can replay a different conversation when two session filenames
 -- share an eight-character prefix. Bind the replay to the entire ID and
 -- project, and check the first user message before sending the next edit.
-local function tag(c, id, name)
-  return '\n[' .. (name or 'llmfe') .. ' ' .. vim.fn.sha256(c.config.root .. '\n' .. id):sub(1, 32) .. ']\n'
-end
+local function tag(c, id) return '\n[llmfe ' .. vim.fn.sha256(c.config.root .. '\n' .. id):sub(1, 32) .. ']\n' end
 
 local function missing(err)
   local details = type(err.data) == 'table' and err.data.details or ''
@@ -141,10 +139,8 @@ function driver.message(c, msg)
     local update = msg.params.update
     if update.sessionUpdate == 'tool_call' then return c:disconnect('permission') end
     if c.state.loading and c.state.verified == nil and update.sessionUpdate == 'user_message_chunk' then
-      local text = update.content.type == 'text' and update.content.text
-      c.state.verified = type(text) == 'string'
-        and (text:find(tag(c, c.state.loading), 1, true) ~= nil
-          or text:find(tag(c, c.state.loading, require('llmfe.state').legacy), 1, true) ~= nil)
+      c.state.verified = update.content.type == 'text'
+        and update.content.text:find(tag(c, c.state.loading), 1, true) ~= nil
     end
     if not c.job.pieces then return end
     if update.sessionUpdate == 'agent_message_chunk' and update.content.type == 'text' then

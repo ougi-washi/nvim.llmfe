@@ -27,7 +27,7 @@ end
 -- Never run provider discovery in a project checkout. Stable across restarts
 -- so a resumed session can be checked against its original workspace.
 function M.workspace(root)
-  local path = require('llmfe.state').workspace(root)
+  local path = vim.fn.stdpath('state') .. '/llmfe/work/' .. vim.fn.sha256(root)
   local ok = pcall(vim.fn.mkdir, path, 'p', 448)
   if not ok or (vim.uv.fs_lstat(path) or {}).type ~= 'directory' then return nil, 'workspace' end
   return vim.uv.fs_realpath(path)

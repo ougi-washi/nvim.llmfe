@@ -62,18 +62,6 @@ for _, kind in ipairs({ 'pi', 'claude', 'acp' }) do
   a.resume(sid)
   run(3)
   a.stop()
-  if kind == 'acp' then
-    -- The first prompt of a pre-rename session still verifies against its project and ID.
-    local history = assert(vim.fs.find('synthetic-prompt.txt', { path = root, type = 'file' })[1])
-    local text = table.concat(vim.fn.readfile(history), '\n')
-    assert(text:find('[llmfe ', 1, true))
-    local previous = text:gsub('%[llmfe ', '[' .. require('llmfe.state').legacy .. ' ', 1)
-    vim.fn.writefile(vim.split(previous, '\n', { plain = true }), history)
-    a.start(config)
-    a.resume(sid)
-    run(4)
-    a.stop()
-  end
   if kind == 'claude' then
     for _, case in ipairs({ { 'unknown', 'model' }, { false, 'effort' } }) do
       config.model = case[1] or nil

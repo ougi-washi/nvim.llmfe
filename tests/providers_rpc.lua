@@ -113,7 +113,7 @@ check_error('codex', { fast = true, arg = 'mismatch' }, 'fast')
 check_error('codex', { fast = true, arg = 'conflicting' }, 'fast')
 check_error('codex', { fast = true, arg = 'priority', effort = 'unknown' }, 'effort')
 check_error('codex', { fast = true, arg = 'priority', model = 'unknown' }, 'model')
-for _, mode in ipairs({ 'priority', 'legacy' }) do
+for _, mode in ipairs({ 'priority', 'additionalSpeedTiers' }) do
   local quick = adapter('codex', { fast = true, arg = mode, id = 'codex-test' })
   local problem, answer = run(quick, 1)
   assert(not problem and vim.json.decode(answer).sequence == 11, problem)
