@@ -1,0 +1,292 @@
+local api = vim.api
+local scope = require('ai_fe.scope')
+local range = require('ai_fe.range')
+local targets = require('ai_fe.targets')
+local patch = require('ai_fe.patch')
+local prompt = require('ai_fe.prompt')
+local Editor = require('ai_fe.review')
+Editor.__index = Editor
+
+local function input(label, default)
+  local ok, answer = pcall(vim.fn.input, { prompt = label, default = default or '', cancelreturn = '' })
+  if ok and answer:find('%S') then return vim.trim(answer) end
+end
+
+local function compact_error(err)
+  if type(err) == 'string' and err:match('^[%w_.-]+$') and #err <= 48 then return err end
+  return 'provider'
+end
+
+function Editor.new(config)
+  local self = setmetatable({
+    config = config,
+    phase = 'idle',
+    serial = 0,
+    view = require('ai_fe.view').new(),
+    session = require('ai_fe.session').new(config),
+  }, Editor)
+  local group = api.nvim_create_augroup('AiFe', { clear = true })
+  local function on(events, fn)
+    api.nvim_create_autocmd(events, { group = group, callback = function() fn(self) end })
+  end
+  on({ 'BufLeave', 'WinLeave', 'InsertEnter', 'FocusLost' }, Editor.pause)
+  on({ 'CursorMoved', 'CursorMovedI' }, Editor.focus_changed)
+  on('TextChanged', Editor.focus_changed)
+  on({ 'WinResized', 'VimResized' }, function()
+    if self.phase == 'review' then self.view:resize() end
+  end)
+  on('VimLeavePre', function() self:close() end)
+  return self
+end
+
+function Editor:reset(discard)
+  self.phase = 'idle'
+  self.serial = self.serial + 1
+  if self.cancel_io then
+    self.cancel_io()
+    self.cancel_io = nil
+  end
+  self.session:cancel()
+  self.view:clear()
+  if not discard then self:settle() end
+  self:cleanup_new()
+  range.clear()
+  self.origin, self.plan, self.hunks, self.index, self.decisions = nil, nil, nil, nil, nil
+  self.applied, self.confirm, self.issue, self.stale, self.context = 0, nil, nil, nil, nil
+  self.retry, self.instruction = nil, nil
+end
+
+function Editor:close()
+  self:reset()
+  self.session:stop()
+end
+
+function Editor:flash(message, hl, duration, origin)
+  local token = self.serial
+  local pos = api.nvim_win_get_cursor(0)
+  self.view:status(
+    origin and origin.buf or api.nvim_get_current_buf(),
+    origin and origin.row or pos[1] - 1,
+    message,
+    hl
+  )
+  vim.defer_fn(function()
+    if self.serial == token then self.view:clear() end
+  end, duration or 1400)
+end
+
+function Editor:finish()
+  local summary = ('✓ %d   ✗ %d'):format(self.applied, #self.decisions - self.applied)
+  self:reset()
+  self:flash(summary, 'DiagnosticOk')
+end
+
+function Editor:error(err)
+  err = compact_error(err)
+  if self.hunks then
+    if self:background() then return self:pending(err) end
+    return self:display(err)
+  end
+  local origin, instruction = self.origin, self.instruction
+  self:reset()
+  self.phase, self.issue = 'error', err
+  if origin and instruction then
+    self.retry = { origin = origin, instruction = instruction, focus = self.focus }
+  end
+  self:flash('! ' .. err .. '   ' .. self.config.key_hint .. ' ↻', 'DiagnosticWarn', 5000, origin)
+end
+
+function Editor:pending(issue)
+  self.phase, self.issue = 'paused', issue
+  local count = self.hunks and (#self.hunks - self.index + 1) or 1
+  self.view:status(self.focus[2], self.focus[3], '● ' .. count)
+end
+
+function Editor:receive(request_plan, revision, response)
+  local proposals, err = patch.build(request_plan.targets, response, self.config.max_bytes)
+  if not proposals then return self:error(err) end
+  if revision then
+    if not proposals[1] then return self:error('empty') end
+    local h = self.hunks[self.index]
+    local span, stale, live = targets.current(self.plan, h)
+    if not span or not vim.deep_equal(live, revision.lines) then return self:error('stale') end
+    if stale then
+      targets.refresh(h, span, live)
+      h.instructions = nil
+    end
+    local updated = proposals[1].variants[1]
+    h.variants[#h.variants + 1] = updated
+    h.variant = #h.variants
+    h.instructions = h.instructions or {}
+    h.instructions[h.variant] = vim.fn.strcharpart(request_plan.instruction, 0, 512)
+    h.references = request_plan.references
+  elseif #proposals == 0 then
+    local origin = self.origin
+    self:reset()
+    return self:flash('∅', nil, nil, origin)
+  else
+    self.hunks, self.index = proposals, 1
+  end
+  if self:background() then return self:pending() end
+  self:display()
+end
+
+function Editor:send(plan, revision)
+  local serial = self.serial
+  local history = self.session:history(plan.root, self.plan.exclude)
+  local request = prompt.build(serial, plan, self.context or {}, history, revision, self.config.memory)
+  self.session:request(plan.root, request, function(err, response)
+    if self.serial ~= serial then return end
+    if err then return self:error(err) end
+    self:receive(plan, revision, response)
+  end)
+end
+
+function Editor:collect(origin, plan, revision)
+  local serial = self.serial
+  self.cancel_io = require('ai_fe.context').collect(self.config, origin, plan, function(context, err)
+    if self.serial ~= serial then return end
+    self.cancel_io, self.context = nil, context
+    if err then return self:error(err) end
+    self:send(plan, revision)
+  end)
+end
+
+function Editor:prepare(plan)
+  self.plan = plan
+  local ok, err = targets.snapshot(self.config, self.origin, plan)
+  if not ok then return self:error(err) end
+  self:collect(self.origin, plan)
+end
+
+function Editor:confirm_scope(plan)
+  self.confirm = nil
+  local count = #plan.targets
+  local label = ('%d %s  ↵  '):format(count, count == 1 and 'file' or 'files')
+  local answer = input(label, plan.confirm)
+  if not answer then return self:reset() end
+  self:wait_at_cursor()
+  if answer ~= plan.confirm then
+    if not answer:match('^[@+]') then return self:error('scope') end
+    return self:resolve(answer .. ' ' .. plan.instruction)
+  end
+  self:prepare(plan)
+end
+
+function Editor:resolve(instruction)
+  local serial = self.serial
+  self.cancel_io = scope.resolve(self.config, self.origin, instruction, function(err, plan)
+    if self.serial ~= serial then return end
+    self.cancel_io = nil
+    if err then return self:error(err) end
+    if plan.confirm then
+      if self:background() then
+        self.confirm = plan
+        return self:pending()
+      end
+      return self:confirm_scope(plan)
+    end
+    self:prepare(plan)
+  end)
+end
+
+function Editor:revise(instruction)
+  instruction = instruction or input('❯ ')
+  if not instruction then return end
+  local h = self.hunks[self.index]
+  local span, stale, lines = targets.current(self.plan, h)
+  if not span then return self:blocked(stale) end
+  local target = {
+    id = h.target.id,
+    relative = h.target.relative,
+    text = table.concat(lines, '\n'),
+    span = span,
+    linewise = span.linewise,
+    revision = true,
+    kind = h.target.kind,
+    path = h.target.path,
+  }
+  if #target.text > self.config.max_bytes then return self:display('max_bytes') end
+  if not scope.is_text(target.text) or not scope.is_text(instruction) then return self:display('binary') end
+  self.serial = self.serial + 1
+  self:wait_at_cursor()
+  local origin = {
+    buf = span.buf,
+    path = h.target.path,
+    text = target.text,
+    span = span,
+    col = span.col,
+    row = math.min(span.row, api.nvim_buf_line_count(span.buf) - 1),
+    root = self.plan.root,
+  }
+  self:collect(origin, {
+    instruction = instruction,
+    targets = { target },
+    root = self.plan.root,
+    exclude = self.plan.exclude,
+    references = vim.deepcopy(h.references or self.plan.references or {}),
+  }, {
+    lines = lines,
+    previous = table.concat(h.variants[h.variant], '\n'),
+    original = self.plan.instruction,
+  })
+end
+
+function Editor:invoke(instruction, explicit)
+  if self.phase == 'generating' or self.phase == 'switching' then return end
+  if self.phase == 'paused' then
+    if self.confirm then return self:confirm_scope(self.confirm) end
+    return self:display(self.issue)
+  end
+  if self.phase == 'review' then return self:revise(instruction) end
+  local retry = self.retry
+  self:reset()
+  local origin, err = range.capture(explicit)
+  if not origin then return self:error(err) end
+  origin.root, err = scope.root(origin.buf, self.config)
+  if not origin.root then return self:error(err) end
+  self.origin = origin
+  local editing = vim.fn.mode()
+  local previous = retry and retry.origin
+  local matching = previous
+    and previous.root == origin.root
+    and previous.buf == origin.buf
+    and previous.path == origin.path
+  -- A failed visual request leaves Normal mode active. Reuse its exact
+  -- boundaries only at the same cursor and unchanged buffer revision.
+  if
+    matching
+    and not instruction
+    and not explicit
+    and editing == 'n'
+    and previous.tick == origin.tick
+    and vim.deep_equal(retry.focus, { origin.win, origin.buf, origin.row, origin.col })
+  then
+    origin.span = range.track(vim.deepcopy(previous.span))
+    origin.text = previous.text
+  end
+  local same = matching
+    and previous.text == origin.text
+    and previous.span.row == origin.span.row
+    and previous.span.col == origin.span.col
+  instruction = instruction or input('❯ ', same and retry.instruction or '')
+  if editing == 'v' or editing == 'V' then vim.cmd('normal! ' .. vim.keycode('<Esc>')) end
+  if not instruction or not instruction:find('%S') then return self:reset() end
+  if not scope.is_text(instruction) then return self:error('binary') end
+  self.instruction, self.decisions = instruction, {}
+  self:wait_at_cursor()
+  self:resolve(instruction)
+end
+
+function Editor:forget()
+  local root = scope.root(api.nvim_get_current_buf(), self.config)
+  if self.origin and self.origin.root ~= root then
+    if not root or not self.session:forget(root) then self.session.warning = 'state' end
+    return
+  end
+  self:reset(true)
+  if root and self.session:forget(root) then return self:flash('✓') end
+  self:error('state')
+end
+
+return Editor

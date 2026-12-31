@@ -1,0 +1,45 @@
+local ai = require('ai_fe')
+local api = vim.api
+local root = vim.fn.tempname()
+vim.fn.mkdir(root, 'p')
+vim.g.mapleader = ','
+vim.fn.writefile({ 'begin', 'return name', 'end' }, root .. '/example.lua')
+vim.cmd.edit(root .. '/example.lua')
+local function feed(keys) api.nvim_feedkeys(vim.keycode(keys), 'mx', false) end
+local function wait_for(phase)
+  assert(vim.wait(1500, function() return ai.status().phase == phase end, 5), vim.inspect(ai.status()))
+end
+
+local provider = {}
+function provider.request(request, cb)
+  local target = request.targets[1]
+  assert(target.text == 'return name', vim.inspect(target))
+  cb(nil, { edits = { { target = target.id, before = 'name', after = 'id' } } })
+end
+ai.setup({ root = root, provider = provider, context_bytes = 0, memory = { persist = false } })
+api.nvim_win_set_cursor(0, { 2, 0 })
+local tick = vim.b.changedtick
+vim.cmd('AI rename')
+wait_for('review')
+assert(vim.b.changedtick == tick)
+assert(vim.fn.winnr('$') == 1)
+feed('y')
+assert(vim.fn.getline(2) == 'return id', vim.fn.getline(2))
+assert(vim.fn.readfile(root .. '/example.lua')[2] == 'return name')
+feed('u')
+assert(vim.fn.getline(2) == 'return name')
+assert(ai.status().phase == 'idle')
+print('ok - inline review')
+
+vim.cmd('enew')
+local calls = 0
+function provider.request(req, cb)
+  calls = calls + 1
+  cb(nil, { edits = {} })
+end
+api.nvim_buf_set_lines(0, 0, -1, false, { 'bad\255char' })
+vim.cmd('AI refuse')
+wait_for('error')
+assert(ai.status().error == 'binary' and calls == 0)
+print('ok - binary selection blocked')
+vim.fn.delete(root, 'rf')

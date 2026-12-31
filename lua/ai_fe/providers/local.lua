@@ -1,0 +1,86 @@
+local http = require('ai_fe.providers.http')
+local M = {}
+
+function M.new()
+  local a, cfg, url, model, job = {}
+  function a.start(config)
+    cfg = config
+    url = (config.url or 'http://127.0.0.1:8012/v1'):gsub('/+$', '')
+  end
+  function a.capabilities() return { model = true, effort = true, compact = false } end
+
+  local function finish(err, proposal)
+    local old = job
+    job = nil
+    old.cb(err, proposal)
+  end
+
+  local function api(path, body, cb)
+    local owner = job
+    owner.cancel = http.request({
+      method = body and 'POST' or 'GET',
+      url = url .. path,
+      body = body,
+      timeout = cfg.timeout,
+    }, function(err, response)
+      if job ~= owner then return end
+      if err then return finish(err) end
+      if not pcall(cb, response) and job == owner then finish('protocol') end
+    end)
+  end
+
+  local function submit()
+    local req = job.request
+    api('/chat/completions', {
+      model = model,
+      stream = false,
+      temperature = 0,
+      reasoning_effort = cfg.effort,
+      messages = { { role = 'system', content = req.system }, { role = 'user', content = req.prompt } },
+      response_format = {
+        type = 'json_schema',
+        json_schema = { name = 'editor_proposals', strict = true, schema = req.schema },
+      },
+    }, function(result)
+      local choice = result.choices[1]
+      if choice.finish_reason ~= 'stop' or type(choice.message.content) ~= 'string' then
+        return finish('turn')
+      end
+      if type(choice.message.tool_calls) == 'table' and #choice.message.tool_calls > 0 then
+        return finish('permission')
+      end
+      finish(nil, choice.message.content)
+    end)
+  end
+
+  function a.request(req, cb)
+    if job then return cb('busy') end
+    job = { request = req, cb = cb }
+    if model then return submit() end
+    api('/models', nil, function(result)
+      for _, candidate in ipairs(result.data) do
+        if type(candidate.id) == 'string' and (not cfg.model or candidate.id == cfg.model) then
+          if cfg.effort and not vim.tbl_contains(candidate.supported_reasoning_efforts or {}, cfg.effort) then
+            return finish('effort')
+          end
+          model = candidate.id
+          return submit()
+        end
+      end
+      finish('model')
+    end)
+  end
+
+  function a.cancel(id)
+    if job and job.request.id == id then
+      job.cancel()
+      finish('cancelled')
+    end
+  end
+  function a.stop()
+    if job then a.cancel(job.request.id) end
+    model = nil
+  end
+  return a
+end
+return M

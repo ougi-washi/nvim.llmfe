@@ -1,0 +1,190 @@
+local api = vim.api
+local range = require('ai_fe.range')
+local targets = require('ai_fe.targets')
+local M = {}
+
+local function here()
+  local pos = api.nvim_win_get_cursor(0)
+  return api.nvim_get_current_win(), api.nvim_get_current_buf(), pos[1] - 1, pos[2]
+end
+
+local function switch(buf)
+  local current = api.nvim_get_current_buf()
+  if current == buf then return true end
+  if
+    vim.bo[current].modified and vim.tbl_contains({ 'wipe', 'delete', 'unload' }, vim.bo[current].bufhidden)
+  then
+    return false
+  end
+  local ok = pcall(vim.cmd, 'silent keepalt keepjumps hide buffer ' .. buf)
+  if ok and api.nvim_get_current_buf() == buf then
+    vim.bo[buf].buflisted = true
+    return true
+  end
+  return false
+end
+
+function M:pause()
+  if self.phase == 'generating' then
+    self.away = true
+    return
+  end
+  if self.phase ~= 'review' then return end
+  self.phase = 'paused'
+  local h = self.hunks[self.index]
+  local span = range.position(h.span)
+  self.view:status(h.target.buf, span and span.row or 0, '● ' .. (#self.hunks - self.index + 1))
+end
+
+function M:focus_changed()
+  if self.phase ~= 'generating' and self.phase ~= 'review' then return end
+  if self.phase == 'review' then
+    if not self.view:contains(here()) then self:pause() end
+  elseif not vim.deep_equal(self.focus, { here() }) then
+    self.away = true
+  end
+end
+
+function M:background()
+  self:focus_changed()
+  return self.away or vim.fn.mode() ~= 'n'
+end
+
+function M:wait_at_cursor()
+  self.phase, self.away, self.focus = 'generating', false, { here() }
+  self.view:status(self.focus[2], self.focus[3], '◌')
+end
+
+function M:display(issue)
+  self.phase = 'switching'
+  self.view:clear(true)
+  local h = self.hunks[self.index]
+  local buf, reason = targets.bind(self.plan, self.hunks, h)
+  if not buf then return self:blocked(reason) end
+  if not switch(buf) then return self:blocked('buffer') end
+  local span, stale = targets.current(self.plan, h)
+  if not span then return self:blocked(stale) end
+  self.phase, self.stale, self.issue = 'review', stale, issue
+  self.view:show({
+    win = api.nvim_get_current_win(),
+    buf = buf,
+    row = span.row,
+    end_row = span.end_row,
+    col = span.col,
+    end_col = span.end_col,
+    linewise = span.linewise,
+    old = h.old,
+    new = h.variants[h.variant],
+    index = self.index,
+    total = #self.hunks,
+    variant = h.variant,
+    variants = #h.variants,
+    pending = function(i)
+      local other = self.hunks[i]
+      if other.target ~= h.target then return end
+      local next_span = range.position(other.span)
+      return next_span and next_span.row
+    end,
+    stale = stale,
+    readonly = targets.locked(buf),
+    key = self.config.key_hint,
+    issue = issue and '! ' .. issue or nil,
+    actions = {
+      accept = function() self:decide(true) end,
+      reject = function() self:decide(false) end,
+      cycle = function()
+        h.variant = h.variant % #h.variants + 1
+        self:display()
+      end,
+      pause = function() self:pause() end,
+    },
+  })
+end
+
+function M:blocked(err)
+  self.phase, self.issue = 'paused', err
+  local _, buf, row = here()
+  self.view:status(buf, row, '! ' .. err .. '   ' .. self.config.key_hint .. ' ↻   :AI!', 'DiagnosticWarn')
+end
+
+local function excerpt(s, limit)
+  if #s <= limit then return s end
+  return vim.fn.strcharpart(s, 0, limit) .. '…'
+end
+
+function M:decide(accept)
+  if self.phase ~= 'review' then return end
+  if not self.view:contains(here()) then return self:pause() end
+  local h = self.hunks[self.index]
+  if accept then
+    local ok, err = targets.apply(self.plan, self.hunks, self.index)
+    if not ok then return self:display(err ~= 'readonly' and err or nil) end
+  end
+  local proposed = table.concat(h.variants[h.variant], '\n')
+  local choice = {
+    path = h.target.relative,
+    instruction = excerpt(self.plan.instruction, 512),
+    accepted = accept,
+    fingerprint = vim.fn.sha256(accept and proposed or table.concat(h.old, '\n')),
+    before = excerpt(table.concat(h.old, '\n'), 192),
+    after = excerpt(proposed, 192),
+    refinement = h.instructions and h.instructions[h.variant] or nil,
+  }
+  self.decisions[#self.decisions + 1] = choice
+  self.session:record(self.origin.root, choice)
+  if accept then self.applied = self.applied + 1 end
+  self.index = self.index + 1
+  if self.index <= #self.hunks then return self:display() end
+  self:finish()
+end
+
+function M:settle()
+  if not self.decisions or #self.decisions == 0 then return end
+  local fingerprints = {}
+  for i, record in ipairs(self.decisions) do
+    local h = self.hunks[i]
+    local t = h.target
+    if t.buf and api.nvim_buf_is_loaded(t.buf) and api.nvim_buf_get_name(t.buf) == t.path then
+      local position = h.applied and range.position(h.applied)
+      if position then
+        local ok, current = pcall(range.read, position)
+        if ok and not vim.deep_equal(current, h.variants[h.variant]) then
+          local live = table.concat(current, '\n')
+          if require('ai_fe.scope').is_text(live) then record.live = excerpt(live, 192) end
+        end
+      end
+      if not fingerprints[t] then
+        local size = api.nvim_buf_get_offset(t.buf, api.nvim_buf_line_count(t.buf))
+        if size <= self.config.max_bytes then
+          fingerprints[t] = vim.fn.sha256(table.concat(api.nvim_buf_get_lines(t.buf, 0, -1, false), '\n'))
+        end
+      end
+      record.fingerprint = fingerprints[t] or record.fingerprint
+    end
+  end
+  self.session:finish(self.origin.root, self.decisions)
+end
+
+-- An untouched proposed file leaves no blank buffer behind after rejection.
+function M:cleanup_new()
+  if not self.plan then return end
+  for _, t in ipairs(self.plan.targets) do
+    if
+      t.created
+      and t.buf
+      and api.nvim_buf_is_loaded(t.buf)
+      and not vim.bo[t.buf].modified
+      and api.nvim_buf_get_name(t.buf) == t.path
+      and not vim.uv.fs_stat(t.path)
+      and api.nvim_buf_line_count(t.buf) == 1
+      and api.nvim_buf_get_lines(t.buf, 0, 1, false)[1] == ''
+    then
+      if api.nvim_get_current_buf() == t.buf and api.nvim_buf_is_loaded(self.origin.buf) then
+        switch(self.origin.buf)
+      end
+      if #vim.fn.win_findbuf(t.buf) == 0 then pcall(api.nvim_buf_delete, t.buf, {}) end
+    end
+  end
+end
+
+return M

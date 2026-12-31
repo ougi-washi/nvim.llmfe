@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+import json
+import os
+import sys
+from pathlib import Path
+
+argv = sys.argv
+kind = os.path.basename(argv[0]).split(".")[0]
+sid = "bbbbbbbb-1234-1234-1234-bbbbbbbbbbbb"
+answer = {"edits": [{"target": "file_1", "before": "hi", "after": "bye"}]}
+payload = json.dumps(answer)
+if kind == "pi":
+    assert all(flag in argv for flag in ("--no-mcp", "--no-tools", "--no-extensions", "--no-context-files"))
+    assert argv[argv.index("--mode") + 1] == "rpc"
+elif kind == "claude":
+    assert "--tools=" in argv and "--strict-mcp-config" in argv and "--safe-mode" in argv
+    assert "--json-schema" in argv and "--input-format" in argv and "--output-format" in argv
+elif kind == "gemini":
+    assert "--acp" in argv and "--admin-policy" in argv and "--allowed-mcp-server-names" in argv
+    assert 'decision = "deny"' in open(argv[argv.index("--admin-policy") + 1]).read()
+else:
+    sys.exit(2)
+
+
+def send(**obj):
+    print(json.dumps(obj), flush=True)
+
+
+def rpc(result):
+    send(id=m["id"], jsonrpc="2.0", result=result)
+
+
+def acp_chunk(sender, text):
+    send(
+        jsonrpc="2.0",
+        method="session/update",
+        params={
+            "sessionId": sid,
+            "update": {
+                "sessionUpdate": sender + "_message_chunk",
+                "content": {"type": "text", "text": text},
+            },
+        },
+    )
+
+
+replaying = False
+history = Path("synthetic-prompt.txt")
+for line in sys.stdin:
+    m = json.loads(line)
+    if kind == "pi":
+        command = m["type"]
+        if command == "compact" and m.get("customInstructions", "").endswith("[]"):
+            send(
+                type="response",
+                command=command,
+                success=False,
+                error="Nothing to compact (session too small)",
+                id=m["id"],
+            )
+            continue
+        data = {
+            "get_state": {
+                "sessionId": sid,
+                "model": {"provider": "example", "id": "test"},
+                "thinkingLevel": "low",
+            },
+            "get_available_thinking_levels": {"levels": ["low", "high"]},
+            "compact": {"summary": "summary"},
+            "prompt": {"disposition": "started"},
+        }
+        send(type="response", command=command, success=True, data=data.get(command, {}), id=m["id"])
+        if command == "prompt":
+            send(
+                type="message_end",
+                message={
+                    "role": "assistant",
+                    "stopReason": "stop",
+                    "content": [{"type": "text", "text": payload}],
+                },
+            )
+            send(type="agent_end", messages=[], willRetry=False)
+            send(type="agent_settled")
+    elif kind == "claude":
+        if m["type"] == "control_request":
+            send(
+                type="control_response",
+                response={
+                    "subtype": "success",
+                    "request_id": m["request_id"],
+                    "response": {
+                        "models": [
+                            {
+                                "value": "sonnet",
+                                "supportsEffort": True,
+                                "supportedEffortLevels": ["low", "high"],
+                            },
+                            {"value": "default", "supportsEffort": False},
+                        ]
+                    },
+                },
+            )
+        elif "--model" not in argv or argv[argv.index("--model") + 1] != "sonnet":
+            sys.exit(9)  # Must refuse before sending source.
+        elif m["message"]["content"].startswith("/compact"):
+            send(type="system", subtype="compact_boundary", session_id=sid)
+            send(type="result", subtype="success", result="summary", session_id=sid)
+        else:
+            send(
+                type="system",
+                subtype="init",
+                tools=["StructuredOutput"],
+                session_id=sid,
+                model="claude-sonnet-4-6",
+            )
+            send(type="result", subtype="success", structured_output=answer, session_id=sid)
+    elif m["method"] == "initialize":
+        assert not m["params"]["clientCapabilities"].get("terminal")
+        rpc(
+            {
+                "protocolVersion": 1,
+                "agentInfo": {"name": "gemini-cli", "version": "0.41.2"},
+                "agentCapabilities": {"loadSession": True},
+            }
+        )
+    elif m["method"] in ("session/new", "session/load"):
+        replaying = m["method"] == "session/load"
+        if replaying:
+            acp_chunk("user", history.read_text())
+        else:
+            assert not history.exists()
+        rpc(
+            {
+                "sessionId": sid,
+                "models": {"currentModelId": "gemini", "availableModels": [{"modelId": "gemini"}]},
+            }
+        )
+        if replaying:
+            acp_chunk("agent", '{"edits":[]}')
+    elif m["method"] == "session/set_model":
+        assert replaying and m["params"]["modelId"] == "gemini"
+        replaying = False
+        rpc({})
+    elif m["method"] == "session/prompt":
+        assert not replaying
+        history.write_text(m["params"]["prompt"][0]["text"])
+        for chunk in (payload[:2], payload[2:]):
+            acp_chunk("agent", chunk)
+        rpc({"stopReason": "end_turn"})
