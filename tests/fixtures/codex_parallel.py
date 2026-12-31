@@ -1,0 +1,113 @@
+"""Offline Codex app-server. Barriers require two active threads in one process."""
+
+import json
+import os
+import sys
+
+
+def send(**message):
+    print(json.dumps(message), flush=True)
+
+
+def event(method, thread, **params):
+    send(method=method, params={"threadId": thread, **params})
+
+
+def complete(thread, status="completed"):
+    turn, prompt = active.pop(thread)
+    if status == "completed":
+        if prompt.startswith("{"):
+            request = json.loads(prompt)
+            target = request["targets"][0]
+            text = json.dumps({"edits": [dict(
+                target=target["id"], before=target["text"], after=request["instruction"]
+            )]})
+        else:
+            text = json.dumps(dict(pid=os.getpid(), prompt=prompt, thread=thread))
+        event("item/completed", thread, turnId=turn, item=dict(type="agentMessage", text=text))
+    event("turn/completed", thread, turn=dict(id=turn, status=status))
+
+
+features = {sys.argv[i + 1]: False for i, arg in enumerate(sys.argv) if arg == "--disable"}
+assert "shell_tool" in features and "hooks" in features
+initialized = False
+threads, active, ids = {}, {}, set()
+for line in sys.stdin:
+    msg = json.loads(line)
+    method, params = msg["method"], msg["params"]
+    if method == "initialized":
+        initialized = True
+        continue
+    assert msg["id"] not in ids
+    ids.add(msg["id"])
+
+    def reply(**result):
+        send(id=msg["id"], result=result)
+
+    thread = params.get("threadId")
+    if method == "initialize":
+        assert not initialized
+        reply()
+    elif method == "config/read":
+        assert initialized
+        reply(config=dict(features=features, sandbox_mode="read-only", approval_policy="never",
+                          web_search="disabled", project_doc_max_bytes=0, mcp_servers={"denied": {}}))
+    elif method == "model/list":
+        reply(data=[dict(id="example", model="example", serviceTiers=[dict(id="priority")],
+                         supportedReasoningEfforts=[dict(reasoningEffort="low")])])
+    elif method in ("thread/start", "thread/resume"):
+        assert params["sandbox"] == "read-only" and params["approvalPolicy"] == "never"
+        assert params["config"]["mcp_servers.denied.enabled"] is False
+        assert params["serviceTier"] == "priority"
+        if method == "thread/start":
+            thread = f"{os.getpid()}-{len(threads)}"
+        assert thread and thread not in active
+        threads[thread] = 0
+        reply(thread=dict(id=thread), cwd=params["cwd"], model="example", serviceTier="priority",
+              approvalPolicy="never", sandbox=dict(type="readOnly", networkAccess=False))
+    elif method == "turn/start":
+        assert params["model"] == "example" and params["effort"] == "low"
+        assert params["serviceTier"] == "priority" and params["approvalPolicy"] == "never"
+        assert params["sandboxPolicy"] == {"type": "readOnly", "networkAccess": False}
+        assert thread not in active
+        # Turn IDs intentionally collide across threads.
+        threads[thread] += 1
+        turn = str(threads[thread])
+        prompt = params["input"][0]["text"]
+        active[thread] = turn, prompt
+        reply(turn=dict(id=turn))
+        event("turn/started", thread, turn=dict(id=turn))
+        if prompt == "crash":
+            break
+        if prompt.startswith("{"):
+            if len(active) == 4:
+                for tid in reversed(list(active)):
+                    complete(tid)
+        elif prompt in ("first", "second"):
+            by_name = {name: tid for tid, (_, name) in active.items()}
+            if "first" in by_name and "second" in by_name:
+                complete(by_name["second"])
+                complete(by_name["first"])
+        elif prompt not in ("hold", "stall", "sibling"):
+            complete(thread)
+    elif method == "turn/interrupt":
+        turn, prompt = active[thread]
+        assert params["turnId"] == turn
+        if prompt == "stall":
+            continue
+        assert prompt == "hold"
+        reply()
+        complete(thread, "interrupted")
+        for tid, (_, name) in list(active.items()):
+            if name == "sibling":
+                complete(tid)
+    elif method == "thread/inject_items":
+        assert thread not in active
+        reply()
+    elif method == "thread/compact/start":
+        reply()
+        event("turn/started", thread, turn=dict(id="compact"))
+        event("item/completed", thread, turnId="compact", item=dict(type="contextCompaction"))
+        event("turn/completed", thread, turn=dict(id="compact", status="completed"))
+    else:
+        raise ValueError(method)

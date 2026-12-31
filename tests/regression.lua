@@ -64,6 +64,7 @@ phase('idle')
 print('ok - forget one project, preserve other review')
 
 api.nvim_win_set_cursor(0, { 2, 0 })
+vim.cmd('normal! V')
 prompt('edit')
 propose('BAR')
 api.nvim_buf_set_lines(a, 0, 0, false, { 'inserted', 'more' })

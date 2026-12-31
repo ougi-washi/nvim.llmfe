@@ -70,18 +70,128 @@ local function fast_tier(entry)
   if #tiers == 0 and vim.tbl_contains(entry.additionalSpeedTiers or {}, 'fast') then return 'priority' end
 end
 
-function M.new()
-  local a = {}
-  local config, cwd, proc, session, desired, model, settings
+-- RPC IDs belong to the stdio connection. Notifications instead identify a
+-- thread; turn IDs and the editor's request IDs need only be unique locally.
+local function transport()
+  local s = { clients = {}, threads = {} }
+  local proc, argv, waiting
+  local serial, pending = 0, {}
+
+  function s.clear(client, interrupt)
+    if waiting then waiting[client] = nil end
+    for id, entry in pairs(pending) do
+      if entry.owner == client then
+        if interrupt then
+          -- A stopped client can be waiting for turn/start to supply the
+          -- turn ID. Interrupt that turn without retaining the client.
+          entry.owner = nil
+          entry.callback = function(result)
+            local turn = result and result.turn
+            if turn and type(turn.id) == 'string' then
+              s.rpc(nil, 'turn/interrupt', { threadId = interrupt, turnId = turn.id })
+            end
+          end
+        else
+          pending[id] = nil
+        end
+      end
+    end
+  end
+
+  function s.disconnect(reason)
+    if proc then proc:stop() end
+    proc, argv, waiting, pending, s.threads = nil, nil, nil, {}, {}
+    local clients = vim.tbl_keys(s.clients)
+    for _, client in ipairs(clients) do
+      client.reset(reason)
+    end
+  end
+
+  function s.rpc(client, method, params, callback)
+    serial = serial + 1
+    if callback then pending[serial] = { owner = client, callback = callback } end
+    local ok, err = proc:send({ id = serial, method = method, params = params })
+    if not ok then s.disconnect(err) end
+  end
+
+  local function receive(msg)
+    if msg.id ~= nil then
+      if msg.method then
+        -- Never approve an action, tool call or permissions upgrade.
+        proc:send({ id = msg.id, error = { code = -32601, message = 'denied' } })
+        return s.disconnect('permission')
+      end
+      local entry = pending[msg.id]
+      pending[msg.id] = nil
+      if entry then entry.callback(msg.result, msg.error) end
+      return
+    end
+    local p = msg.params
+    local client = type(p) == 'table' and s.threads[p.threadId]
+    if client then client.event(msg.method, p) end
+  end
+
+  function s.alive()
+    if proc and not proc:alive() then s.disconnect('exit') end
+    return proc ~= nil
+  end
+
+  function s.connect(client, config, cwd)
+    local args = command(config)
+    if proc then
+      if not vim.deep_equal(argv, args) then return client.reset('command') end
+      if waiting then
+        waiting[client] = true
+        return
+      end
+      return client.connected()
+    end
+    local child, err
+    child, err = process.spawn(args, {
+      cwd = cwd,
+      on_message = function(msg)
+        if child == proc and not pcall(receive, msg) then s.disconnect('protocol') end
+      end,
+      on_exit = function()
+        if child == proc then s.disconnect('exit') end
+      end,
+      on_error = function(reason)
+        if child == proc then s.disconnect(reason) end
+      end,
+    })
+    if not child then return client.reset(err) end
+    proc, argv, waiting = child, args, { [client] = true }
+    s.rpc(nil, 'initialize', {
+      clientInfo = { name = 'llmfe', title = 'llmfe', version = '0.1.0' },
+    }, function(_, init_err)
+      if init_err then return s.disconnect('initialize') end
+      if not proc:send({ method = 'initialized', params = vim.empty_dict() }) then
+        return s.disconnect('write')
+      end
+      local ready = waiting
+      waiting = nil
+      for owner in pairs(ready) do
+        if child ~= proc then return end
+        owner.connected()
+      end
+    end)
+  end
+
+  return s
+end
+
+local function adapter(server)
+  local a, client = {}, {}
+  local config, cwd, session, desired, model, settings
   local tier
   local job, queued
-  local serial, pending = 0, {}
 
   local function finish(err, output)
     local old, id = job, session
     if not old then return end
     process.settled(old)
-    job, pending = nil, {}
+    server.clear(client)
+    job = nil
     if old.cancelled then
       err, output = 'cancelled', nil
     end
@@ -93,25 +203,37 @@ function M.new()
     old.cb(err, output, id)
   end
 
-  local function disconnect(reason)
-    if proc then proc:stop() end
-    proc, session, settings, model = nil, nil, nil, nil
-    tier = nil
+  local function detach()
+    if session and job and job.running and not job.turn and not job.compact then
+      server.clear(client, session)
+    end
+    if session and server.threads[session] == client then server.threads[session] = nil end
+    if desired and server.threads[desired] == client then server.threads[desired] = nil end
+    session, settings, model, tier = nil, nil, nil, nil
+  end
+
+  function client.reset(reason)
+    detach()
     finish(reason)
   end
 
   local function rpc(method, params, callback)
-    serial = serial + 1
-    pending[serial] = callback
-    local ok, err = proc:send({ id = serial, method = method, params = params })
-    if not ok then disconnect(err) end
+    server.rpc(client, method, params, callback)
+  end
+
+  local function abandon(reason)
+    -- A stuck turn cannot safely be resumed. Never kill a sibling's process.
+    if vim.tbl_count(server.clients) == 1 then return server.disconnect(reason) end
+    detach()
+    desired = nil
+    finish(reason)
   end
 
   local function interrupt()
     if job.turn and not job.interrupting then
       job.interrupting = true
       rpc('turn/interrupt', { threadId = session, turnId = job.turn }, function(_, err)
-        if err then disconnect('interrupt') end
+        if err then abandon('interrupt') end
       end)
     end
   end
@@ -126,27 +248,15 @@ function M.new()
     end
   end
 
-  local function receive(msg)
-    if msg.id ~= nil then
-      if msg.method then
-        -- Never approve an action, tool call or permissions upgrade.
-        proc:send({ id = msg.id, error = { code = -32601, message = 'denied' } })
-        return disconnect('permission')
-      end
-      local callback = pending[msg.id]
-      pending[msg.id] = nil
-      if callback then callback(msg.result, msg.error) end
-      return
-    end
-    local p = msg.params
-    if not job or not job.running or type(p) ~= 'table' or p.threadId ~= session then return end
+  function client.event(method, p)
+    if not job or not job.running or p.threadId ~= session then return end
     local turn = p.turn
-    if msg.method == 'turn/started' and not job.turn then
+    if method == 'turn/started' and not job.turn then
       job.turn = turn.id
       if job.cancelled then interrupt() end
-    elseif msg.method == 'item/completed' and p.turnId == job.turn then
+    elseif method == 'item/completed' and p.turnId == job.turn then
       item(p.item)
-    elseif msg.method == 'turn/completed' and turn.id == job.turn then
+    elseif method == 'turn/completed' and turn.id == job.turn then
       if turn.status ~= 'completed' then return finish('turn') end
       for _, value in ipairs(turn.items or {}) do
         item(value)
@@ -177,7 +287,7 @@ function M.new()
     }, function(result, err)
       if err then return finish('turn') end
       local id = result.turn.id
-      if type(id) ~= 'string' or (job.turn and job.turn ~= id) then return disconnect('protocol') end
+      if type(id) ~= 'string' or (job.turn and job.turn ~= id) then return client.reset('protocol') end
       job.turn = id
       if job.cancelled then interrupt() end
     end)
@@ -194,13 +304,16 @@ function M.new()
       serviceTier = tier,
       developerInstructions = job.request.system,
     }
+    if desired and server.threads[desired] and server.threads[desired] ~= client then desired = nil end
     if desired then
+      server.threads[desired] = client
       params.threadId, params.excludeTurns = desired, true
     end
     rpc(desired and 'thread/resume' or 'thread/start', params, function(result, err)
       if err then
         local reason = tostring(err.message):lower()
         if desired and (reason:find('not found', 1, true) or reason:find('no rollout', 1, true)) then
+          server.threads[desired] = nil
           desired = nil
           return open_thread()
         end
@@ -210,15 +323,17 @@ function M.new()
       if
         type(id) ~= 'string'
         or (desired and id ~= desired)
+        or (server.threads[id] and server.threads[id] ~= client)
         or result.cwd ~= cwd
         or result.approvalPolicy ~= 'never'
         or result.sandbox.type ~= 'readOnly'
         or result.sandbox.networkAccess ~= false
       then
-        return disconnect('isolation')
+        return client.reset('isolation')
       end
-      if model and result.model ~= model then return disconnect('model') end
-      if tier and result.serviceTier ~= tier then return disconnect('fast') end
+      if model and result.model ~= model then return client.reset('model') end
+      if tier and result.serviceTier ~= tier then return client.reset('fast') end
+      server.threads[id] = client
       session, desired = id, id
       submit()
     end)
@@ -226,7 +341,7 @@ function M.new()
 
   local function choose_model(wanted, cursor)
     rpc('model/list', { includeHidden = true, cursor = cursor }, function(result, err)
-      if err then return disconnect('models') end
+      if err then return client.reset('models') end
       for _, entry in ipairs(result.data) do
         if (wanted and (entry.id == wanted or entry.model == wanted)) or (not wanted and entry.isDefault) then
           if config.effort then
@@ -234,11 +349,11 @@ function M.new()
             for _, opt in ipairs(entry.supportedReasoningEfforts or {}) do
               if opt.reasoningEffort == config.effort then match = true end
             end
-            if not match then return disconnect('effort') end
+            if not match then return client.reset('effort') end
           end
           if config.fast then
             tier = fast_tier(entry)
-            if not tier then return disconnect('fast') end
+            if not tier then return client.reset('fast') end
           end
           model = entry.model
           return open_thread()
@@ -247,57 +362,35 @@ function M.new()
       if type(result.nextCursor) == 'string' and result.nextCursor ~= cursor then
         return choose_model(wanted, result.nextCursor)
       end
-      disconnect('model')
+      client.reset('model')
     end)
   end
 
-  local function connect()
-    cwd = process.workspace(config.root)
-    if not cwd then return finish('workspace') end
-    local child, err
-    child, err = process.spawn(command(config), {
-      cwd = cwd,
-      on_message = function(msg)
-        if child == proc and not pcall(receive, msg) then disconnect('protocol') end
-      end,
-      on_exit = function()
-        if child == proc then disconnect('exit') end
-      end,
-      on_error = function(reason)
-        if child == proc then disconnect(reason) end
-      end,
-    })
-    if not child then return finish(err) end
-    proc = child
-    rpc(
-      'initialize',
-      { clientInfo = { name = 'llmfe', title = 'llmfe', version = '0.1.0' } },
-      function(_, init_err)
-        if init_err then return disconnect('initialize') end
-        if not proc:send({ method = 'initialized', params = vim.empty_dict() }) then
-          return disconnect('write')
-        end
-        rpc('config/read', { cwd = cwd, excludeOrigins = true }, function(result, cfg_err)
-          if cfg_err then return disconnect('isolation') end
-          local cfg = result.config
-          settings = overrides(cfg)
-          if not settings then return disconnect('isolation') end
-          if config.model or config.effort or config.fast then
-            return choose_model(config.model or (type(cfg.model) == 'string' and cfg.model or nil))
-          end
-          open_thread()
-        end)
+  function client.connected()
+    rpc('config/read', { cwd = cwd, excludeOrigins = true }, function(result, cfg_err)
+      if cfg_err then return client.reset('isolation') end
+      local cfg = result.config
+      settings = overrides(cfg)
+      if not settings then return client.reset('isolation') end
+      if config.model or config.effort or config.fast then
+        return choose_model(config.model or (type(cfg.model) == 'string' and cfg.model or nil))
       end
-    )
+      open_thread()
+    end)
   end
 
-  function a.start(opts) config = opts end
+  function a.fork() return adapter(server) end
+  function a.start(opts)
+    config = vim.tbl_extend('force', {}, opts)
+    server.clients[client] = true
+  end
   function a.resume(id) desired = id end
   function a.switch_project(root, id)
     if job then return false, 'busy' end
     local dir, err = process.workspace(root)
     if not dir then return false, err end
-    config.root, cwd, session, desired = root, dir, nil, id
+    detach()
+    config.root, cwd, desired = root, dir, id
     return true
   end
   function a.capabilities()
@@ -309,10 +402,14 @@ function M.new()
       queued = process.queue(job, queued, function() a.request(request, cb) end, cb, request.id)
       return
     end
+    if not config then return cb('stopped') end
+    server.alive()
     job = { request = request, cb = cb }
-    if session and proc:alive() then return submit() end
-    if proc and proc:alive() and settings then return open_thread() end
-    connect()
+    if session then return submit() end
+    if settings then return open_thread() end
+    cwd = cwd or process.workspace(config.root)
+    if not cwd then return finish('workspace') end
+    server.connect(client, config, cwd)
   end
 
   function a.cancel(id)
@@ -322,7 +419,7 @@ function M.new()
       return cb('cancelled')
     end
     if not job or not job.request or job.request.id ~= id then return end
-    if process.interrupt(job, config.timeout, disconnect) then interrupt() end
+    if process.interrupt(job, config.timeout, abandon) then interrupt() end
   end
 
   function a.compact(decisions, cb)
@@ -330,7 +427,7 @@ function M.new()
       queued = process.queue(job, queued, function() a.compact(decisions, cb) end, cb)
       return
     end
-    if not session or not proc:alive() then return cb('session') end
+    if not session or not server.alive() then return cb('session') end
     job = { compact = true, cb = cb }
     rpc('thread/inject_items', {
       threadId = session,
@@ -346,12 +443,19 @@ function M.new()
 
   function a.stop()
     local next_job = queued
-    queued, desired = nil, nil
-    disconnect('stopped')
+    queued = nil
+    if job and job.turn and not job.interrupting then interrupt() end
+    server.clients[client] = nil
+    detach()
+    config, cwd, desired = nil, nil, nil
+    finish('stopped')
+    if not next(server.clients) then server.disconnect('stopped') end
     if next_job then next_job.cb('stopped') end
   end
 
   return a
 end
+
+function M.new() return adapter(transport()) end
 
 return M

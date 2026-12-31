@@ -58,7 +58,7 @@ function M.setup(options)
   end
   local key = opts.key and opts.key:gsub('<[Ll]eader>', function() return vim.g.mapleader or '\\' end)
   opts.key_hint = key or ':LLMFE'
-  editor = require('llmfe.editor').new(opts)
+  editor = require('llmfe.workspace').new(opts)
   if key and key ~= '' and vim.fn.mapcheck(key, 'n') == '' and vim.fn.mapcheck(key, 'x') == '' then
     mapping = key
     callback = function() editor:invoke() end
@@ -79,8 +79,8 @@ function M.setup(options)
   vim.api.nvim_create_user_command('LLMFE', function(cmd)
     local span = cmd.range > 0 and { cmd.line1, cmd.line2, visual = visual } or nil
     visual = nil
-    if cmd.bang then return editor:reset() end
-    editor:invoke(cmd.args ~= '' and cmd.args or nil, span)
+    if cmd.bang then return editor:reset(cmd.args == 'all') end
+    editor:invoke(cmd.args ~= '' and cmd.args or nil, span, true)
   end, { bang = true, range = true, nargs = '*', desc = 'Inline edit' })
   vim.api.nvim_create_user_command(
     'LLMFEForget',
@@ -99,23 +99,34 @@ end
 function M.context()
   if not editor then return {} end
   local root = require('llmfe.scope').root(vim.api.nvim_get_current_buf(), editor.config)
+  local edit = editor:current()
+  if edit.origin and edit.origin.root == root then return vim.deepcopy(edit.refs or {}) end
   return vim.deepcopy(editor.reports[root] or {})
 end
 
 function M.status()
   if not editor then return { phase = 'idle' } end
-  local h = editor.hunks and editor.hunks[editor.index]
+  local edit = editor:current()
+  local h = edit.hunks and edit.hunks[edit.index]
+  local running, ready, compacting = 0, 0, false
+  for _, item in ipairs(editor.edits) do
+    if item.phase == 'generating' then running = running + 1 end
+    if item.phase == 'review' or item.phase == 'paused' then ready = ready + 1 end
+    if item.session.compacting then compacting = true end
+  end
   return {
-    phase = editor.phase,
-    index = editor.index,
-    total = editor.hunks and #editor.hunks or 0,
+    phase = edit.phase,
+    running = running,
+    ready = ready,
+    index = edit.index,
+    total = edit.hunks and #edit.hunks or 0,
     key = editor.config.key_hint,
     variant = h and h.variant,
     variants = h and #h.variants,
-    stale = editor.stale,
-    error = editor.issue,
-    warning = editor.session.warning,
-    compacting = editor.session.compacting ~= nil,
+    stale = edit.stale,
+    error = edit.issue,
+    warning = edit.session.warning or editor.group.primary.warning,
+    compacting = compacting,
   }
 end
 

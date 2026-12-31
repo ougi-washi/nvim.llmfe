@@ -59,7 +59,7 @@ function M:display(issue)
   self.phase = 'switching'
   self.view:clear(true)
   local h = self.hunks[self.index]
-  self.reports[self.plan.root] = h.evidence[h.variant].refs
+  self:report(self.plan.root, h.evidence[h.variant].refs)
   local buf, reason = targets.bind(self.plan, self.hunks, h)
   if not buf then return self:blocked(reason) end
   if not switch(buf) then return self:blocked('buffer') end
@@ -165,7 +165,7 @@ function M:settle()
       record.fingerprint = fingerprints[t] or record.fingerprint
     end
   end
-  self.session:finish(self.origin.root, self.decisions)
+  self.session:finish(self.origin.root, self.decisions, self.plan.policy)
 end
 
 -- An untouched proposed file leaves no blank buffer behind after rejection.

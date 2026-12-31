@@ -57,7 +57,7 @@ make demo     # Neovim 0.12+ · offline · deterministic edits
 
 | Input | Action |
 |---|---|
-| `,a` | Current line → instruction |
+| `,a` | Whole live file → instruction |
 | `v` / `V` → `,a` | Exact characters / lines → instruction |
 | `Enter` in prompt | Submit · confirm inferred scope |
 | `Enter` ↵ ✓ | Apply whole change → next |
@@ -66,13 +66,15 @@ make demo     # Neovim 0.12+ · offline · deterministic edits
 | `Tab` | Cycle proposals and their context |
 | `PgDn` / `PgUp` | Same change · accept or reject from any page |
 | `Esc` / leave change / insert | Pause · restore keys |
-| `,a` while paused | Resume |
+| `,a` on `●` | Resume that review |
+| `,a` elsewhere | Start another request |
 | `! stale` → `,a` | Rebuild against live text |
 | `🔒` | Read-only · existing checkout mapping unchanged |
 | `u` / `:w` | Native undo / save |
 | `:LLMFE` / `:'<,'>LLMFE simplify` | Command alternative · optional range and instruction |
 | `:LLMFEContext` | Inspect retrieved paths and line ranges |
-| `:LLMFE!` | Cancel investigation · discard remaining proposals |
+| `:LLMFE!` | Cancel current request · discard its remaining proposals |
+| `:LLMFE! all` | Cancel all requests · discard all remaining proposals |
 | `:LLMFEForget` | Clear project record, retrieved ranges and cache · detach provider session |
 
 ```text
@@ -83,6 +85,29 @@ make demo     # Neovim 0.12+ · offline · deterministic edits
 preview / reject    extmarks only
 ↵                   buffer only · 1 undo step
 :w                  disk
+```
+
+## Parallel edits
+
+```text
+   12   …                 ◌ generating
+   36   …                 ● 2             ,a ↻
+-  58   …
++       …
+        1/1   ↵ ✓   ⌫ ✗   ,a ↻   Esc ⏸
+```
+
+| Provider | Overlapping requests |
+|---|---|
+| Codex · OpenCode · Gemini ACP | One process · independent threads or sessions |
+| Local HTTP | Independent requests |
+| Pi · Claude Code | Parallel discovery · queued turns on one stream |
+
+```text
+requests    no plugin cap · provider capacity and rate limits apply
+review      one expanded change · background replies stay inline
+memory      shared project decisions · primary session saved for restart
+conflict    unrelated changes move anchors · overlapping edits rechecked
 ```
 
 ## Project context · on by default
@@ -102,7 +127,7 @@ preview / reject    extmarks only
 
 | Read | Edit |
 |---|---|
-| Permitted project text · any extension | Selection or cursor line |
+| Permitted project text · any extension | Selection or whole current file |
 | Unsaved buffers take precedence | Explicit files / confirmed scope |
 | Ranked matches · multiple regions · dependencies | Named new file after confirmation |
 | `rg` or Lua fallback · optional LSP / Tree-sitter | Lookups never expand edit scope |
@@ -117,7 +142,7 @@ Model-selected follow-up reads · coverage varies · extra rounds cost time and 
 ## Scope
 
 ```text
-❯ remove allocations                                  selection / line
+❯ remove allocations                                  selection / whole file
 ❯ remove allocations in this file                     whole buffer
 ❯ remove allocations in C files, skip tests           editable filter + count → ↵
 ❯ @src/**/*.{c,h} !src/vendor/** remove allocations    explicit globs → generate
@@ -208,6 +233,7 @@ require("llmfe").setup({
       return { isolated = true, model = false, effort = false, compact = false }
     end,
     resume = function(session_id) end,
+    -- Optional fork() → independent adapter sharing this transport
     request = function(req, done)
       -- req.id · req.round · req.system · req.schema · req.prompt · req.targets · req.instruction
       local t = req.targets[1]

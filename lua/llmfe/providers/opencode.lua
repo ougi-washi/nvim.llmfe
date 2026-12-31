@@ -47,9 +47,99 @@ local function proposal(messages, id)
   return 'stale'
 end
 
-function M.new()
-  local a = {}
-  local config, cwd, proc, url, headers, desired, session, model
+-- Forks share the authenticated server and its startup handshake. Each owns
+-- its HTTP requests, workspace, model, cancellation and conversation.
+local function new_server()
+  local server = { clients = {}, sessions = {} }
+
+  local function shutdown(reason)
+    local child = server.proc
+    if not child then return end
+    if server.cancel then server.cancel() end
+    server.proc, server.url, server.headers, server.cancel = nil, nil, nil, nil
+    child:stop()
+    -- Callbacks can immediately retry against a replacement server.
+    for _, client in ipairs(vim.tbl_keys(server.clients)) do
+      if client.proc == child then client.disconnect(reason) end
+    end
+  end
+
+  function server.release(client)
+    server.clients[client] = nil
+    if not next(server.clients) then shutdown('stopped') end
+  end
+
+  function server.check()
+    if server.proc and not server.proc:alive() then shutdown('exit') end
+  end
+
+  function server.connect(client, config, cwd)
+    if server.proc then
+      client.proc = server.proc
+      if server.url then client.ready() end
+      return
+    end
+    local argv = vim.deepcopy(config.command or { 'opencode', 'serve' })
+    vim.list_extend(argv, { '--stdio', '--hostname', '127.0.0.1', '--port', '0' })
+    local password = vim.base64.encode(vim.uv.random(32))
+    local headers = { Authorization = 'Basic ' .. vim.base64.encode('opencode:' .. password) }
+    local child, err
+    local function ready(msg)
+      if child ~= server.proc then return end
+      if
+        server.cancel
+        or server.url
+        or type(msg.url) ~= 'string'
+        or not msg.url:match('^http://127%.0%.0%.1:%d+$')
+      then
+        return shutdown('url')
+      end
+      server.cancel = http.request({
+        url = msg.url .. '/api/info',
+        headers = headers,
+        timeout = config.timeout,
+        method = 'GET',
+      }, function(problem, info)
+        if child ~= server.proc then return end
+        server.cancel = nil
+        if problem then return shutdown(problem) end
+        if type(info) ~= 'table' or type(info.version) ~= 'string' or not info.version:match('^2%.') then
+          return shutdown('version')
+        end
+        server.url, server.headers = msg.url, headers
+        for _, waiting in ipairs(vim.tbl_keys(server.clients)) do
+          if waiting.proc == child then waiting.ready() end
+        end
+      end)
+    end
+    child, err = process.spawn(argv, {
+      cwd = cwd,
+      env = {
+        OPENCODE_PASSWORD = password,
+        OPENCODE_DISABLE_PROJECT_CONFIG = '1',
+        OPENCODE_DISABLE_CLAUDE_CODE = '1',
+        OPENCODE_DISABLE_AUTOUPDATE = '1',
+        OPENCODE_CONFIG_CONTENT = vim.json.encode({ permissions = { deny } }),
+      },
+      on_message = ready,
+      on_error = function(reason)
+        if child == server.proc then shutdown(reason) end
+      end,
+      on_exit = function()
+        if child == server.proc then shutdown('exit') end
+      end,
+    })
+    if not child then return client.disconnect(err) end
+    server.proc, client.proc = child, child
+  end
+
+  return server
+end
+
+local function adapter(server)
+  local a, client = {}, {}
+  server.clients[client] = true
+  local config, cwd, desired, session, model
   local job, queued, cancel_http
   local serial = 0
 
@@ -69,19 +159,36 @@ function M.new()
     old.cb(err, value, id)
   end
 
+  local function release_session()
+    if session then server.sessions[session] = nil end
+    session = nil
+  end
+
   local function disconnect(reason)
-    if proc then proc:stop() end
-    if cancel_http then cancel_http() end
-    proc, session, url, headers, model, cancel_http = nil, nil, nil, nil, nil, nil
+    serial = serial + 1
+    if cancel_http and not (server.url and job and job.interrupting) then cancel_http() end
+    if server.url and session and job and job.submitted and not job.interrupting then
+      -- Stopping one fork must interrupt its own turn without killing siblings.
+      http.request({
+        url = server.url .. '/api/session/' .. session .. '/interrupt',
+        headers = server.headers,
+        method = 'POST',
+        timeout = math.min(2500, config.timeout or 2500),
+      }, function() end)
+      desired = nil
+    end
+    release_session()
+    client.proc, model, cancel_http = nil, nil, nil
     finish(reason)
   end
+  client.disconnect = disconnect
 
   local function api(method, path, body, callback)
     serial = serial + 1
     local seq, old = serial, job
     cancel_http = http.request({
-      url = url .. '/api/' .. path,
-      headers = headers,
+      url = server.url .. '/api/' .. path,
+      headers = server.headers,
       timeout = config.timeout,
       method = method,
       body = body,
@@ -139,6 +246,7 @@ function M.new()
     if job.cancelled then return finish('cancelled') end
     local req = job.request
     local text = table.concat({ req.system, vim.json.encode({ schema = req.schema }), req.prompt }, '\n')
+    job.submitted = true
     api('POST', 'session/' .. session .. '/prompt', { text = text }, wait)
   end
 
@@ -172,7 +280,13 @@ function M.new()
       then
         return disconnect('model')
       end
-      session, desired = data.id, data.id
+      local owner = server.sessions[data.id]
+      if owner and owner ~= client then
+        if not desired then return disconnect('isolation') end
+        desired = nil
+        return open_session()
+      end
+      session, desired, server.sessions[data.id] = data.id, data.id, client
       if model and model.variant and model.variant ~= data.model.variant then
         if switched then return disconnect('effort') end
         return api('POST', 'session/' .. session .. '/model', { model = model }, function(_, model_err)
@@ -208,70 +322,41 @@ function M.new()
     end)
   end
 
-  local function ready(msg)
-    if url or type(msg.url) ~= 'string' or not msg.url:match('^http://127%.0%.0%.1:%d+$') then
-      return disconnect('url')
-    end
-    url = msg.url
-    api('GET', 'info', nil, function(info, err)
-      if err then return disconnect(err) end
-      if not info.version:match('^2%.') then return disconnect('version') end
-      if not config.model and not config.effort then return open_session() end
-      discover(60)
-    end)
+  function client.ready()
+    if job.cancelled then return finish('cancelled') end
+    if model or (not config.model and not config.effort) then return open_session() end
+    discover(60)
   end
 
-  local function connect()
-    cwd = process.workspace(config.root)
-    if not cwd then return finish('workspace') end
-    local argv = vim.deepcopy(config.command or { 'opencode', 'serve' })
-    vim.list_extend(argv, { '--stdio', '--hostname', '127.0.0.1', '--port', '0' })
-    local password = vim.base64.encode(vim.uv.random(32))
-    headers = { Authorization = 'Basic ' .. vim.base64.encode('opencode:' .. password) }
-    local child, err
-    child, err = process.spawn(argv, {
-      cwd = cwd,
-      env = {
-        OPENCODE_PASSWORD = password,
-        OPENCODE_DISABLE_PROJECT_CONFIG = '1',
-        OPENCODE_DISABLE_CLAUDE_CODE = '1',
-        OPENCODE_DISABLE_AUTOUPDATE = '1',
-        OPENCODE_CONFIG_CONTENT = vim.json.encode({ permissions = { deny } }),
-      },
-      on_message = function(msg)
-        if child == proc then ready(msg) end
-      end,
-      on_error = function(reason)
-        if child == proc then disconnect(reason) end
-      end,
-      on_exit = function()
-        if child == proc then disconnect('exit') end
-      end,
-    })
-    if not child then return finish(err) end
-    proc = child
+  function a.fork() return adapter(server) end
+  function a.start(opts)
+    server.clients[client] = true
+    config = opts
   end
 
-  function a.start(opts) config = opts end
   function a.resume(id) desired = id end
   function a.switch_project(root, id)
     if job then return false, 'busy' end
     local dir, err = process.workspace(root)
     if not dir then return false, err end
-    config.root, cwd, session, desired = root, dir, nil, id
+    release_session()
+    cwd, desired = dir, id
     return true
   end
   function a.capabilities() return { model = true, effort = true, compact = true, history = true } end
 
   function a.request(request, cb)
+    if not server.clients[client] then return cb('stopped') end
     if job then
       queued = process.queue(job, queued, function() a.request(request, cb) end, cb, request.id)
       return
     end
+    server.check()
     job = { request = request, cb = cb }
-    if session and proc:alive() then return submit() end
-    if proc and proc:alive() and url then return open_session() end
-    connect()
+    if session then return submit() end
+    cwd = cwd or process.workspace(config.root)
+    if not cwd then return finish('workspace') end
+    server.connect(client, config, cwd)
   end
 
   function a.cancel(id)
@@ -289,19 +374,23 @@ function M.new()
       queued = process.queue(job, queued, function() a.compact(decisions, cb) end, cb)
       return
     end
-    if not session or not proc:alive() then return cb('session') end
-    job = { compact = true, cb = cb, decisions = decisions }
+    server.check()
+    if not session then return cb('session') end
+    job = { compact = true, cb = cb, decisions = decisions, submitted = true }
     api('POST', 'session/' .. session .. '/compact', vim.empty_dict(), wait)
   end
 
   function a.stop()
     local next_job = queued
-    queued, desired = nil, nil
+    queued, desired, cwd = nil, nil, nil
+    server.release(client)
     disconnect('stopped')
     if next_job then next_job.cb('stopped') end
   end
 
   return a
 end
+
+function M.new() return adapter(new_server()) end
 
 return M

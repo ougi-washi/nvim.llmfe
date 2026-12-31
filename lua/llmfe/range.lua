@@ -1,36 +1,40 @@
 local M = {}
 local api = vim.api
-local ns = api.nvim_create_namespace('llmfe.anchor')
+local default_ns = api.nvim_create_namespace('llmfe.anchor')
 local marked = {}
 
-function M.clear()
-  for buf in pairs(marked) do
+function M.clear(ns)
+  ns = ns or default_ns
+  for buf in pairs(marked[ns] or {}) do
     if api.nvim_buf_is_loaded(buf) then api.nvim_buf_clear_namespace(buf, ns, 0, -1) end
   end
-  marked = {}
+  marked[ns] = nil
 end
 
-function M.track(span)
+function M.track(span, ns)
+  ns = ns or span.ns or default_ns
+  span.ns = ns
   span.mark = api.nvim_buf_set_extmark(span.buf, ns, span.row, span.col, {
     end_row = span.end_row,
     end_col = span.end_col,
     right_gravity = true,
     end_right_gravity = span.row == span.end_row and span.col == span.end_col,
   })
-  marked[span.buf] = true
+  marked[ns] = marked[ns] or {}
+  marked[ns][span.buf] = true
   return span
 end
 
 function M.position(span)
   if not span or not api.nvim_buf_is_loaded(span.buf) then return nil, 'buffer' end
-  local m = api.nvim_buf_get_extmark_by_id(span.buf, ns, span.mark, { details = true })
+  local m = api.nvim_buf_get_extmark_by_id(span.buf, span.ns or default_ns, span.mark, { details = true })
   if #m == 0 then return nil, 'stale' end
   local row, col, er, ec = m[1], m[2], m[3].end_row, m[3].end_col
   -- A replacement can move the two endpoints past one another.
   if row > er or (row == er and col > ec) then
     row, col, er, ec = er, ec, row, col
   end
-  return { buf = span.buf, row = row, col = col, end_row = er, end_col = ec, linewise = span.linewise }
+  return { buf = span.buf, ns = span.ns, row = row, col = col, end_row = er, end_col = ec, linewise = span.linewise }
 end
 
 function M.read(span)
@@ -82,7 +86,7 @@ local function visual_chars(buf, a, b)
   }
 end
 
-function M.capture(explicit)
+function M.capture(explicit, ns)
   local buf, win = api.nvim_get_current_buf(), api.nvim_get_current_win()
   if vim.bo[buf].buftype ~= '' then return nil, 'buffer' end
   local cursor = api.nvim_win_get_cursor(win)
@@ -116,7 +120,8 @@ function M.capture(explicit)
     row = row,
     col = col,
     text = table.concat(M.read(span), '\n'),
-    span = M.track(span),
+    span = M.track(span, ns),
+    selected = explicit ~= nil or mode == 'v' or mode == 'V',
     tick = api.nvim_buf_get_changedtick(buf),
   }
 end

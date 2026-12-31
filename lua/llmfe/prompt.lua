@@ -89,13 +89,14 @@ function M.build(id, plan, context, history, revision, memory, exploration)
   for _, t in ipairs(plan.targets) do
     ids[#ids + 1] = t.id
     included[t.relative or ''] = t.text
+    local whole = t.kind == 'file' and not t.revision
     targets[#targets + 1] = {
       id = t.id,
       path = t.relative,
       text = t.text,
       new_file = t.kind == 'new',
-      line = t.span and t.span.row + 1 or 1,
-      mode = t.linewise and 'lines' or 'characters',
+      line = not whole and t.span and t.span.row + 1 or nil,
+      mode = whole and 'file' or (t.linewise and 'lines' or 'characters'),
     }
   end
   -- Keep changing target text at the tail, after the reusable prefix.

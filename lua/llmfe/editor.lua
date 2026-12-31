@@ -4,7 +4,6 @@ local range = require('llmfe.range')
 local targets = require('llmfe.targets')
 local patch = require('llmfe.patch')
 local investigation = require('llmfe.investigation')
-local project = require('llmfe.project')
 local Editor = require('llmfe.review')
 Editor.__index = Editor
 
@@ -18,27 +17,17 @@ local function compact_error(err)
   return 'provider'
 end
 
-function Editor.new(config)
-  local self = setmetatable({
-    config = config,
+function Editor.new(workspace)
+  return setmetatable({
+    config = workspace.config,
+    workspace = workspace,
     phase = 'idle',
     serial = 0,
+    ns = api.nvim_create_namespace(''),
     view = require('llmfe.view').new(),
-    session = require('llmfe.session').new(config),
-    reports = {},
+    session = require('llmfe.session').new(workspace.config, workspace.group),
+    reports = workspace.reports,
   }, Editor)
-  local group = api.nvim_create_augroup('Llmfe', { clear = true })
-  local function on(events, fn)
-    api.nvim_create_autocmd(events, { group = group, callback = function() fn(self) end })
-  end
-  on({ 'BufLeave', 'WinLeave', 'InsertEnter', 'FocusLost' }, Editor.pause)
-  on({ 'CursorMoved', 'CursorMovedI' }, Editor.focus_changed)
-  on('TextChanged', Editor.focus_changed)
-  on({ 'WinResized', 'VimResized' }, function()
-    if self.phase == 'review' then self.view:resize() end
-  end)
-  on('VimLeavePre', function() self:close() end)
-  return self
 end
 
 function Editor:reset(discard)
@@ -48,20 +37,14 @@ function Editor:reset(discard)
     self.cancel_io()
     self.cancel_io = nil
   end
-  self.session:cancel()
   self.view:clear()
   if not discard then self:settle() end
   self:cleanup_new()
-  range.clear()
+  targets.release(self.plan)
+  range.clear(self.ns)
   self.origin, self.plan, self.hunks, self.index, self.decisions = nil, nil, nil, nil, nil
   self.applied, self.confirm, self.issue, self.stale = 0, nil, nil, nil
-  self.retry, self.instruction = nil, nil
-end
-
-function Editor:close()
-  self:reset()
-  self.session:stop()
-  project.forget()
+  self.retry, self.instruction, self.refs = nil, nil, nil
 end
 
 function Editor:flash(message, hl, duration, origin)
@@ -102,7 +85,8 @@ end
 function Editor:pending(issue)
   self.phase, self.issue = 'paused', issue
   local count = self.hunks and (#self.hunks - self.index + 1) or 1
-  self.view:status(self.focus[2], self.focus[3], '● ' .. count)
+  local buf, row = self:location()
+  self.view:status(buf, row, '● ' .. count)
 end
 
 function Editor:receive(request_plan, revision, response, refs)
@@ -133,17 +117,23 @@ function Editor:receive(request_plan, revision, response, refs)
       h.evidence = { evidence }
     end
   end
-  if self:background() then return self:pending() end
+  if self:background() then
+    local h = self.hunks[self.index]
+    if h.target.buf and not h.span then targets.bind(self.plan, self.hunks, h) end
+    return self:pending()
+  end
   self:display()
 end
 
 function Editor:collect(origin, plan, revision)
   local serial = self.serial
-  plan.request_id = serial
+  self.workspace.sequence = self.workspace.sequence + 1
+  plan.request_id = self.workspace.sequence
+  self.request_id = plan.request_id
   plan.hints = plan.hints or self.session:references(plan.root, plan.exclude, plan.targets)
   local function progress(stage, refs)
     if self.serial ~= serial then return end
-    self.reports[plan.root] = refs
+    self:report(plan.root, refs)
     local msg = '◌ ' .. stage
     if stage == 'generating' and #refs > 0 then
       local files = {}
@@ -152,7 +142,8 @@ function Editor:collect(origin, plan, revision)
       end
       msg = msg .. ' · ' .. vim.tbl_count(files)
     end
-    self.view:status(self.focus[2], self.focus[3], msg)
+    local buf, row = self:location()
+    self.view:status(buf, row, msg)
   end
   self.cancel_io = investigation.start(
     self.config,
@@ -164,7 +155,7 @@ function Editor:collect(origin, plan, revision)
     function(err, response, refs)
       if self.serial ~= serial then return end
       self.cancel_io = nil
-      self.reports[plan.root] = refs
+      self:report(plan.root, refs)
       if err then return self:error(err) end
       self:receive(plan, revision, response, refs)
     end
@@ -262,7 +253,7 @@ function Editor:invoke(instruction, explicit)
   if self.phase == 'review' then return self:revise(instruction) end
   local retry = self.retry
   self:reset()
-  local origin, err = range.capture(explicit)
+  local origin, err = range.capture(explicit, self.ns)
   if not origin then return self:error(err) end
   origin.root, err = scope.root(origin.buf, self.config)
   if not origin.root then return self:error(err) end
@@ -284,7 +275,7 @@ function Editor:invoke(instruction, explicit)
     and vim.deep_equal(retry.focus, { origin.win, origin.buf, origin.row, origin.col })
   then
     origin.span = range.track(vim.deepcopy(previous.span))
-    origin.text = previous.text
+    origin.text, origin.selected = previous.text, previous.selected
   end
   local same = matching
     and previous.text == origin.text
@@ -299,19 +290,23 @@ function Editor:invoke(instruction, explicit)
   self:resolve(instruction)
 end
 
-function Editor:forget()
-  local root = scope.root(api.nvim_get_current_buf(), self.config)
-  if root then
-    self.reports[root] = nil
-    project.forget(root)
+function Editor:report(root, refs)
+  self.refs = refs
+  self.reports[root] = refs
+end
+
+-- Resolve the status against the live anchor after unrelated changes.
+function Editor:location()
+  local h = self.hunks and self.hunks[self.index]
+  local span = h and h.span or self.origin and self.origin.span
+  local live = span and range.position(span)
+  if live then
+    local limit = api.nvim_buf_line_count(live.buf) - 1
+    local row = math.min(limit, live.row)
+    local last = math.min(limit, live.end_row - (live.linewise and 1 or 0))
+    return live.buf, row, math.max(row, last), live
   end
-  if self.origin and self.origin.root ~= root then
-    if not root or not self.session:forget(root) then self.session.warning = 'state' end
-    return
-  end
-  self:reset(true)
-  if root and self.session:forget(root) then return self:flash('✓') end
-  self:error('state')
+  if self.focus then return self.focus[2], self.focus[3], self.focus[3] end
 end
 
 return Editor

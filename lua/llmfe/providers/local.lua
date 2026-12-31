@@ -2,7 +2,7 @@ local http = require('llmfe.providers.http')
 local M = {}
 
 function M.new()
-  local a, cfg, url, model, job = {}
+  local a, cfg, url, model, job = { fork = M.new }
   function a.start(config)
     cfg = config
     url = (config.url or 'http://127.0.0.1:8012/v1'):gsub('/+$', '')

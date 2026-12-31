@@ -91,15 +91,15 @@ function M.start(config, session, origin, plan, revision, progress, cb)
   local context, history, refs, requested = {}, {}, {}, {}
   local turns, misses, missing = 0, 0, {}
   local exploration = config.context_bytes > 0 and { results = {} } or nil
-  local function release()
+  local function release(timeout)
     finished = true
     if timer and not timer:is_closing() then timer:close() end
     if cancel_collect then cancel_collect() end
-    session:cancel()
+    session:cancel(plan.request_id, timeout)
   end
   local function complete(err, proposal)
     if finished then return end
-    release()
+    release(err == 'timeout')
     cb(err, proposal, refs)
   end
   local submit
@@ -167,6 +167,7 @@ function M.start(config, session, origin, plan, revision, progress, cb)
       prompt.build(plan.request_id, plan, context, history, revision, config.memory, exploration)
     request.round = turns
     request.policy = project.policy
+    plan.policy = project.policy
     request.lookup = exploration and exploration.lookup
     session:request(plan.root, request, receive)
   end

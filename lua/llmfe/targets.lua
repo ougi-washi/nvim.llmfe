@@ -27,10 +27,78 @@ local function loaded(path)
   if buf > 0 and api.nvim_buf_is_loaded(buf) and api.nvim_buf_get_name(buf) == path then return buf end
 end
 
+-- A file-wide request doesn't know which rows to anchor until the reply.
+-- Record changed row ranges, never buffer contents. Drop the journal once
+-- the hunks have their own extmarks. Don't guess positions after a reload.
+local watching = {}
+
+local function watch(t)
+  local buf = t.buf
+  local readers = watching[buf]
+  if not readers then
+    readers = {}
+    local function invalidate()
+      for target in pairs(readers) do
+        target.changes, readers[target] = nil, nil
+      end
+    end
+    if not api.nvim_buf_attach(buf, false, {
+      on_lines = function(_, _, _, first, last, finish)
+        if not next(readers) then
+          watching[buf] = nil
+          return true
+        end
+        local event = { first, last, finish - last }
+        for target in pairs(readers) do
+          local changes = target.changes
+          if #changes < 1024 then
+            changes[#changes + 1] = event
+          else
+            target.changes, readers[target] = nil, nil
+          end
+        end
+      end,
+      on_reload = invalidate,
+      on_detach = function()
+        invalidate()
+        watching[buf] = nil
+      end,
+    }) then return end
+    watching[buf] = readers
+  end
+  readers[t], t.changes = true, {}
+end
+
+local function unwatch(t)
+  local readers = watching[t.buf]
+  if readers then readers[t] = nil end
+  t.changes = nil
+end
+
+function M.release(plan)
+  if not plan then return end
+  for _, t in ipairs(plan.targets) do unwatch(t) end
+end
+
+local function relocate(offset, length, changes)
+  if not changes or #changes == 0 then return offset, true end
+  for _, event in ipairs(changes) do
+    local first, last, delta = unpack(event)
+    if length == 0 and first <= offset and last >= offset then return offset, true end
+    if last <= offset then
+      offset = offset + delta
+    elseif first < offset + length then
+      return offset, true
+    end
+  end
+  return offset, false
+end
+
 function M.snapshot(config, origin, plan)
   local budget = config.max_bytes
   for i, t in ipairs(plan.targets) do
     t.id = 'file_' .. i
+    t.ns = origin.span and origin.span.ns
     t.linewise = true
     if t.kind == 'selection' then
       t.buf, t.span, t.text = origin.buf, origin.span, origin.text
@@ -55,6 +123,7 @@ function M.snapshot(config, origin, plan)
     if not scope.is_text(t.text) then return nil, 'binary' end
     budget = budget - #t.text
     if budget < 0 then return nil, 'max_bytes' end
+    if t.kind == 'file' and t.buf then watch(t) end
   end
   return true
 end
@@ -72,7 +141,7 @@ end
 local function anchor(hunks, target)
   local buf = target.buf
   local count = api.nvim_buf_line_count(buf)
-  local base = { buf = buf, row = 0, col = 0, end_row = count, end_col = 0, linewise = true }
+  local base = { buf = buf, ns = target.ns, row = 0, col = 0, end_row = count, end_col = 0, linewise = true }
   if target.span then
     local live, err = range.position(target.span)
     if not live then return nil, err end
@@ -83,11 +152,14 @@ local function anchor(hunks, target)
   local changed = table.concat(contents, '\n') ~= target.text
   for _, h in ipairs(hunks) do
     if h.target == target then
-      local row = math.min(count, base.row + h.offset)
+      local offset, stale = h.offset, changed
+      if changed and target.kind == 'file' then offset, stale = relocate(offset, #h.old, target.changes) end
+      local row = math.min(count, base.row + offset)
       if h.byte == nil then
         local finish = math.min(count, row + #h.old)
-        h.span =
-          range.track({ buf = buf, row = row, col = 0, end_row = finish, end_col = 0, linewise = true })
+        h.span = range.track({
+          buf = buf, row = row, col = 0, end_row = finish, end_col = 0, linewise = true,
+        }, target.ns)
         if #h.old == 0 then h.neighbors = around(buf, row) end
       elseif changed then
         h.span = range.track(vim.deepcopy(base))
@@ -96,6 +168,7 @@ local function anchor(hunks, target)
         local ec = #h.old[#h.old] + (#h.old == 1 and col or 0)
         h.span = range.track({
           buf = buf,
+          ns = target.ns,
           row = row,
           col = col,
           end_row = row + #h.old - 1,
@@ -104,9 +177,10 @@ local function anchor(hunks, target)
         })
         if #h.old == 1 and h.old[1] == '' then h.neighbors = around(buf, row) end
       end
-      h.stale = changed
+      h.stale = stale
     end
   end
+  unwatch(target)
   return true
 end
 

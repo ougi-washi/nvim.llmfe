@@ -59,7 +59,8 @@ local function turn(i)
   assert(vim.wait(4500, function() return submitted[i] ~= nil or llmfe.status().phase == 'error' end, 5))
   assert(submitted[i], vim.inspect(llmfe.status()))
   local p = submitted[i].p
-  assert(#p.targets == 1 and p.targets[1].text == source and p.targets[1].id == 'file_1')
+  local expected = p.previous and source or ('left\n' .. source .. '\nright')
+  assert(#p.targets == 1 and p.targets[1].text == expected and p.targets[1].id == 'file_1')
   assert(submitted[i].schema.properties.queries)
   return p
 end

@@ -375,6 +375,7 @@ function M.resolve(config, origin, instruction, cb)
     if cancelled then return end
     local spec, err = require('llmfe.scope_parse')(instruction)
     if not spec then return finish(err) end
+    if spec.kind == 'selection' and origin.selected == false then spec.kind = 'file' end
     local limit = config.max_files or 50
     if type(limit) ~= 'number' or limit < 1 or limit % 1 ~= 0 then return finish('max_files') end
     local exclude = M.exclusions(config.exclude, spec.exclude)
