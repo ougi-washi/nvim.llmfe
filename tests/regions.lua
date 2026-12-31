@@ -40,14 +40,14 @@ local function change(before, after, keys, expected)
   assert(sent == before, vim.inspect({ sent, before }))
   if keys then
     assert(#keys == ai.status().total, vim.inspect(ai.status()))
-    feed(keys)
+    feed(table.concat(keys))
   else
-    feed(('y'):rep(ai.status().total))
+    feed(('<CR>'):rep(ai.status().total))
   end
   assert(ai.status().phase == 'idle', vim.inspect({ ai.status(), before, after, read() }))
   assert(read() == 'prefix ' .. (expected or after) .. ending, vim.inspect({ before, after, read() }))
 end
-change('abc\nkeep\ndef', 'ABC\nkeep\nDEF', 'yn', 'ABC\nkeep\ndef')
+change('abc\nkeep\ndef', 'ABC\nkeep\nDEF', { '<CR>', '<BS>' }, 'ABC\nkeep\ndef')
 change('abc\nkeep\ndef', 'first\nabc\nkeep\ndef\nlast')
 change('abc\nkeep\ndef', 'keep')
 change('abc\nkeep\ndef', '')
@@ -80,7 +80,7 @@ replacement = 'bar'
 feed('3lvll:AI rename<CR>')
 wait()
 assert(sent == 'foo', vim.inspect(sent))
-feed('y')
+feed('<CR>')
 assert(read() == 'XX bar YY')
 vim.fn.delete(root, 'rf')
 print('ok - exact visual Ex range')

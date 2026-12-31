@@ -27,7 +27,7 @@ local function run(path, expected)
   )
   assert(ai.status().phase == 'review', vim.inspect(ai.status()))
   assert(vim.b.changedtick == tick)
-  vim.api.nvim_feedkeys('y', 'mx', false)
+  vim.api.nvim_feedkeys(vim.keycode('<CR>'), 'mx', false)
   assert(
     vim.deep_equal(vim.api.nvim_buf_get_lines(0, 0, -1, false), { expected }),
     'unexpected proposal ' .. vim.inspect(vim.fn.getline(1))

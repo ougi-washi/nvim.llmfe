@@ -23,13 +23,43 @@ vim.cmd('AI rename')
 wait_for('review')
 assert(vim.b.changedtick == tick)
 assert(vim.fn.winnr('$') == 1)
-feed('y')
+feed('<CR>')
 assert(vim.fn.getline(2) == 'return id', vim.fn.getline(2))
 assert(vim.fn.readfile(root .. '/example.lua')[2] == 'return name')
 feed('u')
 assert(vim.fn.getline(2) == 'return name')
 assert(ai.status().phase == 'idle')
 print('ok - inline review')
+
+-- Page navigation is optional, even when the whole proposal is a deletion.
+local lines = { 'before' }
+for i = 1, api.nvim_win_get_height(0) * 3 do
+  lines[#lines + 1] = 'remove ' .. i
+end
+lines[#lines + 1] = 'after'
+api.nvim_buf_set_lines(0, 0, -1, false, lines)
+function provider.request(req, cb)
+  local target = req.targets[1]
+  cb(nil, { edits = { { target = target.id, before = target.text, after = '' } } })
+end
+local function deletion()
+  vim.cmd('2,' .. (#lines - 1) .. 'AI delete')
+  wait_for('review')
+  assert(ai.status().total == 1)
+  assert(vim.fn.maparg('<PageDown>', 'n', false, true).callback)
+end
+deletion()
+tick = vim.b.changedtick
+feed('<PageDown><BS>')
+wait_for('idle')
+assert(vim.b.changedtick == tick)
+deletion()
+feed('<CR>')
+wait_for('idle')
+assert(vim.deep_equal(vim.fn.getline(1, '$'), { 'before', 'after' }))
+feed('u')
+assert(vim.deep_equal(vim.fn.getline(1, '$'), lines))
+print('ok - multi-page deletion, reject mid-page, accept from first page, undo')
 
 vim.cmd('enew')
 local calls = 0

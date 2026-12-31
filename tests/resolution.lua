@@ -62,7 +62,7 @@ assert(vim.iter(results[2].items):any(function(i) return i.path == dir .. '/' ..
 assert(ask({ op = 'read', path = other })[1].items[1].text == term .. ' ' .. value)
 propose()
 wait(function() return ai.status().phase == 'review' end)
-api.nvim_feedkeys('n', 'mx', false)
+api.nvim_feedkeys(vim.keycode('<BS>'), 'mx', false)
 assert(ai.status().phase == 'idle' and not vim.bo.modified)
 turn(edit)
 local miss = ask({ op = 'references', query = id() .. '.' .. term })[1]

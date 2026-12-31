@@ -1,9 +1,9 @@
 # nvim.ai-fe
 
 ```text
-v / V  →  ,a  →  ❯ simplify  ↵  →  y / n  →  next
-          ↑                         │
-          └──────── refine ──────────┘
+v / V  →  ,a  →  ❯ simplify  ↵  →  ↵ ✓ / ⌫ ✗  →  next
+          ↑                        │
+          └──────── refine ────────┘
 
 1 shortcut     1 prompt     0 panels     0 chat
 ```
@@ -18,7 +18,7 @@ v / V  →  ,a  →  ❯ simplify  ↵  →  y / n  →  next
 -   7     end
 +         if not user then return "Guest" end
 +         return user.name
-      1/3   y ✓   n ✗   ,a ↻   Esc ⏸
+      1/3   ↵ ✓   ⌫ ✗   ,a ↻   Esc ⏸
     8 end
     9
    10 local function save_user(user)
@@ -59,11 +59,12 @@ make demo     # Neovim 0.12+ · offline · deterministic edits
 |---|---|
 | `,a` | Current line → instruction |
 | `v` / `V` → `,a` | Exact characters / lines → instruction |
-| `Enter` | Submit · confirm inferred scope |
-| `y` / `n` | Apply / reject → next change → next file in same window |
+| `Enter` in prompt | Submit · confirm inferred scope |
+| `Enter` ↵ ✓ | Apply whole change → next |
+| `Backspace` ⌫ ✗ | Reject whole change → next |
 | `,a` during review | Refine current change |
 | `Tab` | Cycle proposals and their context |
-| `PgDn` / `PgUp` | Oversized diff · accept on final page |
+| `PgDn` / `PgUp` | Same change · accept or reject from any page |
 | `Esc` / leave change / insert | Pause · restore keys |
 | `,a` while paused | Resume |
 | `! stale` → `,a` | Rebuild against live text |
@@ -75,8 +76,12 @@ make demo     # Neovim 0.12+ · offline · deterministic edits
 | `:AIForget` | Clear project record, retrieved ranges and cache · detach provider session |
 
 ```text
+2/5   ↵ ✓   ⌫ ✗   ,a ↻   Pg↑↓ 1/4   Esc ⏸
+ ↑                             ↑
+ change                        page
+
 preview / reject    extmarks only
-y                   buffer only · 1 undo step
+↵                   buffer only · 1 undo step
 :w                  disk
 ```
 
@@ -92,7 +97,7 @@ y                   buffer only · 1 undo step
           ├─ missing context → ◌ reading ────┘
           │                    same session
           ▼
-       inline diff  →  y / n
+       inline diff  →  ↵ ✓ / ⌫ ✗
 ```
 
 | Read | Edit |
@@ -119,7 +124,7 @@ Model-selected follow-up reads · coverage varies · extra rounds cost time and 
 ❯ #src/types.h align signatures                        extra read-only context
 ❯ @"src/my file.c" simplify                            quoted path
 ❯ create src/cache.h for these declarations            + src/cache.h → ↵
-❯ + src/cache.h declare get_user                       new buffer → y → :w
+❯ + src/cache.h declare get_user                       new buffer → ↵ → :w
 ```
 
 | Boundary | Rule |

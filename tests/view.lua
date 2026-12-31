@@ -38,7 +38,7 @@ end
 local function feed(keys) api.nvim_feedkeys(vim.keycode(keys), 'mx', false) end
 local function maps()
   local result = {}
-  for _, key in ipairs({ 'y', 'n', '<Esc>', '<Tab>', '<C-I>', '<PageUp>', '<PageDown>' }) do
+  for _, key in ipairs({ 'y', 'n', '<CR>', '<BS>', '<Esc>', '<Tab>', '<C-I>', '<PageUp>', '<PageDown>' }) do
     result[key] = fn.maparg(key, 'n', false, true)
   end
   return result
@@ -62,6 +62,8 @@ local function marks() return api.nvim_buf_get_extmarks(buf, view.ns, 0, -1, { d
 vim.keymap.set('n', 'y', 'yy', { silent = true })
 vim.keymap.set('n', 'n', function() return 'j' end, { buf = buf, expr = true, desc = 'local' })
 vim.keymap.set('x', 'y', '<Nop>', { buf = buf })
+vim.keymap.set('n', '<CR>', '<Nop>', { silent = true })
+vim.keymap.set('n', '<BS>', function() return 'h' end, { buf = buf, expr = true })
 vim.keymap.set('n', '<Esc>', '<Cmd>echo 1<CR>', { buf = buf, remap = true })
 vim.keymap.set('n', '<Tab>', function() end, { buf = buf, nowait = true })
 vim.keymap.set('n', '<PageDown>', 'L', { buf = buf })
@@ -73,7 +75,7 @@ view:show(opts())
 local grid = screen()
 has(
   grid,
-  '− 21      source line 21\n+         source word 21\n      2/5   y ✓   n ✗   ,a ↻   Esc ⏸'
+  '− 21      source line 21\n+         source word 21\n      2/5   ↵ ✓   ⌫ ✗   ,a ↻   Esc ⏸'
 )
 has(grid, '●')
 assert(fn.foldclosed(21) == -1)
@@ -82,9 +84,10 @@ assert(fn.screenattr(y, 18) ~= fn.screenattr(y, 11))
 assert(fn.screenattr(y + 1, 18) ~= fn.screenattr(y + 1, 11))
 assert(view:contains(win, buf, 20, 8) and not view:contains(win, buf, 21, 0))
 assert(vim.deep_equal(maps()['<Tab>'], original['<Tab>']))
+assert(vim.deep_equal(maps().y, original.y) and vim.deep_equal(maps().n, original.n))
 assert(fn.maparg('y', 'x') == '<Nop>')
-feed('y')
-feed('n')
+feed('<CR>')
+feed('<BS>')
 feed('<Esc>')
 assert(accepted == 1 and rejected == 1 and paused == 1)
 view:clear()
@@ -118,14 +121,15 @@ assert(#marks() == 1 and not view:contains(win, buf, 20, 11))
 assert(vim.deep_equal(original, maps()))
 view:show(opts({ stale = true }))
 has(screen(), '! stale   ,a ↻')
-feed('y')
+feed('<CR>')
 assert(accepted == 1)
 view:show(opts({ readonly = true }))
-has(screen(), '🔒')
-feed('y')
+has(screen(), '↵ 🔒')
+feed('<CR>')
 assert(accepted == 2) -- the owner rechecks writability on each press
 view:show(opts({ new = {} }))
 assert(not screen():find('+', 1, true))
+has(screen(), '↵ ✓   ⌫ ✗')
 assert(vim.b.changedtick == tick and not vim.bo.modified)
 assert(vim.deep_equal(source, api.nvim_buf_get_lines(buf, 0, -1, false)))
 view:clear()
@@ -145,7 +149,7 @@ api.nvim_buf_set_extmark(buf, diagnostics, 20, 0, { virt_lines = { notes[1] } })
 view:show(opts({ new = proposal }))
 grid = screen()
 has(grid, 'replacement 8')
-has(grid, 'y ✓')
+has(grid, '↵ ✓')
 view:clear()
 assert(#api.nvim_buf_get_extmarks(buf, diagnostics, 0, -1, {}) == 2)
 api.nvim_buf_clear_namespace(buf, diagnostics, 0, -1)
@@ -157,34 +161,49 @@ api.nvim_win_set_height(win, 10)
 vim.o.scrolloff = 999
 local local_options = { win = win, scope = 'local' }
 local initial_so = api.nvim_get_option_value('scrolloff', local_options)
+view:show(opts({ old = vim.list_slice(source, 21, 43), end_row = 43, new = {} }))
+assert(view.pages > 1)
+for page = 1, view.pages do
+  grid = screen()
+  has(grid, '2/5   ↵ ✓   ⌫ ✗')
+  has(grid, 'Pg↑↓ ' .. page .. '/' .. view.pages)
+  assert(not grid:find('+', 1, true))
+  if page < view.pages then feed('<PageDown>') end
+end
+view:clear()
+
+-- At minimum width, the decision keys take precedence over counters.
+vim.cmd('leftabove 8vsplit')
+win = api.nvim_get_current_win()
+view:show(opts({ new = {} }))
+assert(api.nvim_win_get_width(win) == 8 and view.pages > 1)
+has(screen(), '↵ ✓ ⌫ ✗')
+view:clear()
+vim.cmd('close')
+win = api.nvim_get_current_win()
+
 local added = {}
 for i = 1, 23 do
   added[i] = '\titem_' .. i .. ';'
 end
 for _, row in ipairs({ 0, 20, #source }) do
   view:show(opts({ row = row, end_row = row, old = {}, new = added }))
-  local before, visible = accepted, ''
+  local before, skipped, visible = accepted, rejected, ''
   assert(view.pages > 1)
   for page = 1, view.pages do
     grid = screen()
     visible = visible .. grid
-    if page < view.pages then
-      has(grid, 'PgDn')
-      feed('y')
-      assert(accepted == before)
-      feed('<PageDown>')
-    end
+    has(grid, '↵ ✓   ⌫ ✗')
+    has(grid, 'Pg↑↓ ' .. page .. '/' .. view.pages)
+    feed('<CR><BS>')
+    assert(accepted == before + page and rejected == skipped + page)
+    if page < view.pages then feed('<PageDown>') end
   end
   for i = 1, #added do
     has(visible, '    item_' .. i .. ';')
   end
-  has(grid, 'PgUp')
   feed('<PageUp>')
-  feed('y')
-  assert(accepted == before)
-  feed('<PageDown>')
-  feed('y')
-  assert(accepted == before + 1)
+  assert(view.page == view.pages - 1)
   view:clear()
   assert(api.nvim_get_option_value('scrolloff', local_options) == initial_so)
   assert(vim.deep_equal(original, maps()))
@@ -217,19 +236,18 @@ assert(view:contains(win, buf, 20, 0))
 assert((view.page - 1) * view.capacity < visible and visible <= view.page * view.capacity)
 
 -- Late maps belong to their owner, even if cleanup happens in another buffer.
-vim.keymap.set('n', 'n', 'k', { buf = buf })
+vim.keymap.set('n', '<BS>', 'k', { buf = buf })
 vim.cmd('enew')
 local other = api.nvim_get_current_buf()
 view:clear()
 view:clear()
 assert(api.nvim_get_current_buf() == other and #marks() == 0)
 api.nvim_buf_call(buf, function()
-  assert(fn.maparg('n', 'n') == 'k')
-  assert(vim.deep_equal(maps().y, original.y) and vim.b.changedtick == tick)
+  assert(fn.maparg('<BS>', 'n') == 'k')
+  assert(vim.deep_equal(maps()['<CR>'], original['<CR>']) and vim.b.changedtick == tick)
 end)
 
--- Neither a wrapped, very long source line nor an undersized split may
--- hide part of a hunk and let a single keystroke accept it.
+-- Long lines still page. An undersized split requires a resize to accept.
 buf = other
 local prefix = ('a'):rep(1000)
 source[21] = prefix .. 'value;'
@@ -248,7 +266,7 @@ view:show(opts({
   new = { 'amount' },
 }))
 grid = screen()
-has(grid, 'PgDn')
+has(grid, 'Pg↑↓')
 assert(not vim.wo.wrap and api.nvim_win_get_cursor(win)[2] == #prefix)
 local before = paused
 api.nvim_buf_set_lines(buf, 20, 21, false, { 'edited' })
@@ -259,11 +277,11 @@ assert(vim.wo.wrap)
 api.nvim_win_set_height(win, 4)
 view:show(opts({ old = { 'edited' } }))
 local count = accepted
-feed('y')
+feed('<CR>')
 assert(accepted == count)
 api.nvim_win_set_height(win, 12)
 view:resize()
-feed('y')
+feed('<CR>')
 assert(accepted == count + 1)
 view:clear()
 print('ok - inline view')

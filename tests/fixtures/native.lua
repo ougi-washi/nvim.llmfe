@@ -77,7 +77,7 @@ ai.setup({
 ai.edit('project_alpha ' .. source)
 assert(vim.wait(20000, function() return ai.status().phase ~= 'generating' end, 5))
 assert(ai.status().phase == 'review' and rounds == 2, vim.inspect(ai.status()))
-vim.api.nvim_feedkeys('y', 'mx', false)
+vim.api.nvim_feedkeys(vim.keycode('<CR>'), 'mx', false)
 assert(vim.fn.getline(1) == vim.env.GRAPH_VALUE and vim.fn.readfile(root .. '/input')[1] == source)
 vim.fn.delete(root, 'rf')
 if first.compact then

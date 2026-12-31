@@ -142,35 +142,35 @@ end
 local function circled(n) return n <= 20 and vim.fn.nr2char(0x245f + n) or tostring(n) end
 
 function M.hint(o, page, pages, gutter, columns)
-  local fields = {}
-  local function add(text, hl) fields[#fields + 1] = { text, hl } end
+  local fields, used = {}, 0
+  local function add(text, hl, position)
+    local cells = width(text)
+    if used + #fields + cells > columns then return false end
+    table.insert(fields, position or #fields + 1, { text, hl })
+    used = used + cells
+    return true
+  end
   if o.stale then
     add('! stale', 'DiagnosticWarn')
     add(o.key .. ' ↻', 'DiagnosticInfo')
   else
-    add(o.index .. '/' .. o.total, 'Title')
-    if o.issue then add(o.issue, 'DiagnosticWarn') end
-    if page == pages then
-      add(o.readonly and 'y 🔒' or 'y ✓', o.readonly and 'DiagnosticWarn' or 'Added')
+    -- Reserve the decision keys first, even in an eight-cell split.
+    add(o.readonly and '↵ 🔒' or '↵ ✓', o.readonly and 'DiagnosticWarn' or 'Added')
+    add('⌫ ✗', 'Removed')
+    if o.issue then add(o.issue, 'DiagnosticWarn', 1) end
+    add(o.index .. '/' .. o.total, 'Title', 1)
+    local before_page = #fields + 1
+    if pages > 1 then
+      local count = page .. '/' .. pages
+      if not add('Pg↑↓ ' .. count, 'DiagnosticWarn') then add('p' .. count, 'DiagnosticWarn') end
     end
-    add('n ✗', 'Removed')
-    add(o.key .. ' ↻', 'DiagnosticInfo')
-    if o.variants > 1 then add('Tab ' .. circled(o.variant) .. '/' .. circled(o.variants), 'Special') end
+    if o.variants > 1 then
+      add('Tab ' .. circled(o.variant) .. '/' .. circled(o.variants), 'Special', before_page)
+    end
+    add(o.key .. ' ↻', 'DiagnosticInfo', before_page)
     add('Esc ⏸', 'Comment')
-    if pages > 1 then add((page < pages and 'PgDn ' or 'PgUp ') .. page .. '/' .. pages, 'DiagnosticWarn') end
-  end
-  local used = 0
-  for _, f in ipairs(fields) do
-    used = used + width(f[1])
   end
   local gap = (used + 3 * (#fields - 1) + gutter <= columns) and '   ' or ' '
-  if used + #fields - 1 > columns then
-    -- Keep the page gate visible even in a very narrow split.
-    local actions = o.readonly and 'y 🔒 n ✗' or 'y ✓ n ✗'
-    local short = o.stale and '! stale' or (page < pages and 'PgDn ' .. page .. '/' .. pages or actions)
-    if o.issue and width(short .. ' ' .. o.issue) <= columns then short = short .. ' ' .. o.issue end
-    return { { short, 'DiagnosticWarn' } }
-  end
   local indent = math.min(gutter, columns - used - #gap * (#fields - 1))
   for i, f in ipairs(fields) do
     f[1] = (i == 1 and (' '):rep(indent) or gap) .. f[1]

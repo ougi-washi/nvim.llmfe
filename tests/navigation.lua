@@ -23,7 +23,7 @@ local times = {}
 for i = 1, count do
   assert(ai.status().index == i and not ai.status().stale)
   local start = vim.uv.hrtime()
-  api.nvim_feedkeys(i % 2 == 0 and 'y' or 'n', 'mx', false)
+  api.nvim_feedkeys(vim.keycode(i % 2 == 0 and '<CR>' or '<BS>'), 'mx', false)
   vim.cmd('redraw')
   times[i] = (vim.uv.hrtime() - start) / 1e6
 end

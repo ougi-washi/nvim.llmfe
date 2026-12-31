@@ -234,10 +234,10 @@ end
 
 local function controls(self)
   local o = self.opts
-  bind(self, 'y', function()
-    if not self.small and not o.stale and self.page == self.pages then o.actions.accept() end
+  bind(self, '<CR>', function()
+    if not self.small and not o.stale then o.actions.accept() end
   end)
-  bind(self, 'n', o.actions.reject)
+  bind(self, '<BS>', o.actions.reject)
   bind(self, '<Esc>', o.actions.pause)
   if o.variants > 1 and not o.stale then bind(self, '<Tab>', o.actions.cycle) end
   if self.pages > 1 then
