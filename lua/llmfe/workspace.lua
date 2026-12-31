@@ -37,7 +37,8 @@ end
 
 function Workspace:jump()
   local next_edit = self.next_review
-  if not next_edit or next_edit.phase ~= 'paused' or self.front.phase == 'switching' then return end
+  if not next_edit or next_edit.phase ~= 'paused' then return end
+  if self.front.phase == 'switching' or self.front.phase == 'prompt' then return end
   local mode = vim.fn.mode()
   if mode:match('^[iR]') then
     vim.cmd('stopinsert')
@@ -124,7 +125,7 @@ function Workspace:at_cursor(phase)
 end
 
 function Workspace:current()
-  if self.front.phase == 'review' then return self.front end
+  if self.front.phase == 'review' or self.front.phase == 'prompt' then return self.front end
   local near = self:at_cursor()
   if near then return near end
   if self.front.phase ~= 'idle' then return self.front end
@@ -136,7 +137,7 @@ end
 
 function Workspace:invoke(instruction, explicit, command)
   local front = self.front
-  if front.phase == 'switching' then return end
+  if front.phase == 'switching' or front.phase == 'prompt' then return end
   front:focus_changed()
   if self.has_markers then self:refresh() end
   local plain = not explicit and vim.fn.mode() == 'n'
@@ -182,7 +183,8 @@ function Workspace:reset(all)
 end
 
 function Workspace:forget()
-  local root = require('llmfe.scope').root(api.nvim_get_current_buf(), self.config)
+  local root = self.front.phase == 'prompt' and self.front.origin.root
+    or require('llmfe.scope').root(api.nvim_get_current_buf(), self.config)
   if not root then return end
   local group = self.group
   group.suspended = true

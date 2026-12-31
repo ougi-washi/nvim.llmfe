@@ -7,7 +7,7 @@ local investigation = require('llmfe.investigation')
 local Editor = require('llmfe.review')
 Editor.__index = Editor
 
-local function input(label, default)
+local function confirm_filter(label, default)
   local ok, answer = pcall(vim.fn.input, { prompt = label, default = default or '', cancelreturn = '' })
   if ok and answer:find('%S') then return vim.trim(answer) end
 end
@@ -186,7 +186,7 @@ function Editor:confirm_scope(plan)
   self.confirm = nil
   local count = #plan.targets
   local label = ('%d %s  ↵  '):format(count, count == 1 and 'file' or 'files')
-  local answer = input(label, plan.confirm)
+  local answer = confirm_filter(label, plan.confirm)
   if not answer then return self:reset() end
   self:wait_at_cursor()
   if answer ~= plan.confirm then
@@ -213,9 +213,26 @@ function Editor:resolve(instruction)
   end)
 end
 
+-- Opening the prompt enters another window. Hold this request in its own
+-- phase so the source review survives WinLeave and InsertEnter.
+function Editor:prompt(default, submit)
+  local serial, win, buf = self.serial, api.nvim_get_current_win(), api.nvim_get_current_buf()
+  self.phase = 'prompt'
+  local cancel = require('llmfe.input').open({ default = default }, function(answer)
+    if self.serial ~= serial or self.phase ~= 'prompt' then return end
+    self.cancel_io = nil
+    local here = api.nvim_get_current_win() == win and api.nvim_get_current_buf() == buf
+    if here and answer and answer:find('%S') then return submit(self, answer) end
+    if not self.hunks then return self:reset() end
+    if not here then return self:pending(self.issue) end
+    self.phase = 'review'
+    self:focus_changed()
+  end)
+  if self.phase == 'prompt' and self.serial == serial then self.cancel_io = cancel end
+end
+
 function Editor:revise(instruction)
-  instruction = instruction or input('❯ ')
-  if not instruction then return end
+  if not instruction then return self:prompt('', Editor.revise) end
   local h = self.hunks[self.index]
   local span, stale, lines = targets.current(self.plan, h)
   if not span then return self:pending(stale) end
@@ -296,8 +313,12 @@ function Editor:invoke(instruction, explicit)
     and previous.text == origin.text
     and previous.span.row == origin.span.row
     and previous.span.col == origin.span.col
-  instruction = instruction or input('❯ ', same and retry.instruction or '')
   if editing == 'v' or editing == 'V' then vim.cmd('normal! ' .. vim.keycode('<Esc>')) end
+  if not instruction then return self:prompt(same and retry.instruction or '', Editor.submit) end
+  self:submit(instruction)
+end
+
+function Editor:submit(instruction)
   if not instruction or not instruction:find('%S') then return self:reset() end
   if not scope.is_text(instruction) then return self:error('binary') end
   self.instruction, self.decisions = instruction, {}

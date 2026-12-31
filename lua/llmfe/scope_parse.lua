@@ -173,9 +173,30 @@ local function natural(spec, input)
   return body ~= '' and body or input
 end
 
+-- A pasted heading, annotation or diff line can start with a scope sigil.
+-- Quotes or "--" disambiguate a bare path on a line of its own.
+local function literal_header(line)
+  local marker, value = line:match('^([@#!+])(.*)$')
+  if not marker then return false end
+  if marker == '+' then value = value:match('^%s+(.+)$') or '' end
+  if value:match('^["\']') then return false end
+  local name, rest = token(value)
+  if not name or name:match('^[#!+]') or name:find('[()<>]') then return true end
+  if marker == '!' or name:find('[./*?%[%]{}]') then return false end
+  if rest == '--' or rest:match('^%-%-%s') then return false end
+  return marker == '+' or rest == '' or rest:match('^[<"\']') ~= nil
+end
+
 return function(input, revision)
   local spec = { include = {}, exclude = {}, references = {}, kind = 'selection' }
-  input = vim.trim(input)
+  local original = input
+  local first, body = input:match('^([^\n]*)\n(.*)$')
+  input = vim.trim(first or input)
+  if body and literal_header(input) then
+    spec.instruction = original
+    return spec
+  end
+  local header = input
   while true do
     local new, err
     if not revision then
@@ -210,10 +231,19 @@ return function(input, revision)
   end
   if spec.path and vim.tbl_contains(spec.references, spec.path) then return nil, 'scope' end
   if #spec.include + #spec.exclude + #spec.references > 0 or spec.path then
-    input = input:gsub('^%-%-%s+', '')
+    input = body and input == '--' and '' or input:gsub('^%-%-%s+', '')
   end
   if spec.inferred then input = vim.trim('create the file ' .. input) end
-  if input == '' then return nil, 'empty' end
+  if input == '' and not (body and body:find('%S')) then return nil, 'empty' end
   spec.instruction = revision and input or natural(spec, input)
+  if body then
+    if spec.instruction == header then
+      spec.instruction = original
+    elseif spec.instruction == '' then
+      spec.instruction = body
+    else
+      spec.instruction = spec.instruction .. '\n' .. body
+    end
+  end
   return spec
 end

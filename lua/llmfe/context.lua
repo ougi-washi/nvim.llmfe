@@ -61,7 +61,9 @@ local function references(config, plan, project)
   local exclude = scope.exclusions(config.exclude, plan.exclude)
   if not exclude then return nil, 'scope' end
   plan.exclude = exclude
-  if plan.instruction:match('^%s*#') then
+  -- Initial requests already consumed their scope. Re-parsing the remaining
+  -- body here could mistake a pasted heading for a file reference.
+  if plan.targets[1] and plan.targets[1].revision and plan.instruction:match('^%s*#') then
     local spec, err = require('llmfe.scope_parse')(plan.instruction, true)
     if not spec then return nil, err end
     plan.instruction = spec.instruction

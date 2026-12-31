@@ -55,10 +55,24 @@ make demo     # Neovim 0.12+ · offline · deterministic edits
 
 ## Keys
 
+```text
+╭ ❯ ────────────────────────────────────────────────╮
+│ Simplify the selected function                    │
+│ Keep the public signature                         │
+│ Use these examples …                              │
+╰────────── ↵ send   ⇧↵ / ^J ↲   ^V paste   Esc × ─╯
+```
+
+3 rows → grow to 10 → scroll · paste keeps line breaks · Enter sends
+
 | Input | Action |
 |---|---|
 | `,a` | Whole live file → instruction |
 | `v` / `V` → `,a` | Exact characters / lines → instruction |
+| `Shift-Enter` / `Ctrl-J` | New line · use `Ctrl-J` if your terminal sends Enter for both |
+| `Ctrl-V` / terminal paste | System clipboard / terminal paste shortcut, usually `Ctrl-Shift-V` |
+| `Ctrl-R` then register | Paste a Neovim register |
+| `Esc` in prompt | Cancel draft · keep existing review |
 | `Enter` in prompt | Submit · confirm inferred scope |
 | `Enter` ↵ ✓ | Apply whole change → next |
 | `Backspace` ⌫ ✗ | Reject whole change → next |
@@ -176,6 +190,7 @@ Model-selected follow-up reads · coverage varies · extra rounds cost time and 
 | Root | `root` override → Git / Perforce → LSP → working directory / file directory |
 | Paths | Root-relative · no symlinks · existing parent for new files |
 | Editable globs | `rg` or Git · ignored files skipped |
+| Multiline | Scope on line 1 · later lines stay literal · quote a standalone bare path, e.g. `@"Makefile"` |
 | `#path` | Read-only literal · counts toward context budget |
 | `!glob` / `exclude` | Wins over editable targets and new context |
 | Inferred scope | Recognized file-type suffixes · editable confirmation |
