@@ -41,7 +41,7 @@ function Job:finish(err)
     r.totals = ex.record:measure({
       requests = 1, proposals = err and 0 or 1, corrections = r.metrics.corrections,
       first_pass_previews = not err and r.metrics.corrections == 0 and 1 or 0,
-      lookup_misses = r.metrics.misses, verified = r.verification.status == 'passed' and 1 or 0,
+      lookup_misses = r.metrics.misses, verified = r.status == 'complete' and 1 or 0,
       regressions = r.metrics.regressions or 0,
     })
     if not ex.record:save() then self.session.warning = 'state' end
@@ -138,7 +138,7 @@ function Job:ask(stage, details)
     end
     if err then return self:finish(err) end
     r.capabilities = self.session.caps
-    local value, problem = protocol.decode(output)
+    local value, problem = protocol.decode(output, self.plan.targets)
     if self.activity then self.activity:answer(value, output) end
     if not value then return self:finish(problem) end
     if value.queries then return self:query(value.queries, stage, details) end
@@ -248,12 +248,13 @@ function Job:receive(value)
       end
       r.validation = checked_status(checked)
       if checked.stale then return self:finish('stale') end
-      local ok, reason = report.trace(r, self.plan, value.verification, checked)
-      if not ok then return self:finish(reason) end
+      -- Coverage refers to this candidate, including after a correction
+      -- or a newly approved range replaces the previous proposal.
+      r.coverage.gaps = {}
+      self.criteria = report.trace(r, self.plan, value, checked)
       r.risk = report.risk(value, checked, ex.project.evidence)
       r.recurrences = require('llmfe.memory').recurrences(checked.hunks, ex.history)
       if r.recurrences > 0 then r.risk = 'uncertain' end
-      self.criteria = value.verification or {}
       r.partial = value.status == 'partial'
       self:findings(value)
     end)
@@ -272,6 +273,10 @@ function Job:findings(value)
     end
     if has_error(found) then return self:correct('finding', found) end
     if value.status == 'blocked' then return self:finish('blocked') end
+    -- Reviewers can flag gaps even when the generator already supplied
+    -- criteria. Do not replace existing check associations in that case.
+    if value.invalid_verification then report.gap(r, 'invalid verification entry ignored') end
+    if value.unmapped then report.gap(r, 'unmapped verification target') end
     if reviewing(self.stage) then
       -- New witnesses from a reviewer's own lookups can raise risk even
       -- when the provider continues to describe a small change as low risk.
@@ -280,9 +285,7 @@ function Job:findings(value)
       end
       if value.status == 'partial' then r.partial = true end
       if #self.criteria == 0 and #(value.verification or {}) > 0 then
-        local ok, reason = report.trace(r, self.plan, value.verification, self.checked)
-        if not ok then return self:finish(reason) end
-        self.criteria = value.verification
+        self.criteria = report.trace(r, self.plan, value, self.checked)
       end
       if self.stage == 'self_review' then
         r.reviews.self = 'reviewed'
@@ -449,11 +452,6 @@ function Job:present()
     end)
   end
   if #self.criteria == 0 then report.gap(r, 'criteria unavailable') end
-  if r.verification.status == 'passed' then
-    for _, req in ipairs(r.requirements) do
-      if #req.checks == 0 or #req.locations == 0 then report.gap(r, 'unmapped behavior') end
-    end
-  end
   -- The editor may have moved since reconstruction, including while a
   -- verifier was running. Never attach passing evidence to a different file.
   local project = self.ex.project

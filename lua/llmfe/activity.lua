@@ -1,6 +1,7 @@
 -- An inline view of public model output. The complete response travels
 -- separately through the normal protocol decoder and validation pipeline.
 local scope = require('llmfe.scope')
+local inspector = require('llmfe.inspector')
 local Activity = {}
 Activity.__index = Activity
 
@@ -117,8 +118,9 @@ function Activity.new(edit, origin, instruction)
   local source = scope.relative(origin.root, origin.path) or ''
   local log = require('llmfe.transcript').new(edit.workspace, origin.root, source, instruction)
   local provider = edit.config.provider
+  if type(provider) ~= 'string' or require('llmfe.project').sensitive(provider) then provider = 'model' end
   return setmetatable({
-    edit = edit, log = log, provider = type(provider) == 'string' and provider or 'model',
+    edit = edit, log = log, provider = provider,
     source = source ~= '' and source or '[buffer]',
   }, Activity)
 end
@@ -141,9 +143,8 @@ function Activity:draw()
     local pos = require('llmfe.range').position(self.anchor)
     if pos then buf, row = pos.buf, pos.row end
   end
-  edit.view:progress(buf, row, message)
-  local panel = edit.workspace.panel
-  if panel and panel.kind == 'history' then require('llmfe.inspector').refresh(edit.workspace) end
+  edit.view:progress(buf, row, message, edit.workspace)
+  inspector.refresh(edit.workspace, self.log)
 end
 
 function Activity:stage(stage, query)
@@ -199,8 +200,7 @@ end
 function Activity:answer(value, output)
   self.stream = nil
   self.log:answer(value, output)
-  local panel = self.edit.workspace.panel
-  if panel and panel.kind == 'history' then require('llmfe.inspector').refresh(self.edit.workspace) end
+  inspector.refresh(self.edit.workspace, self.log)
 end
 
 function Activity:finish(status)

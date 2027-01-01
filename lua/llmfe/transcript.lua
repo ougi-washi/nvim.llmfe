@@ -98,8 +98,11 @@ local function response(rows, turn, value)
   end
   for _, s in ipairs(value.assumptions or {}) do add(rows, '  ~ ', s) end
   for _, s in ipairs(value.questions or {}) do add(rows, '  ? ', s) end
-  for _, item in ipairs(value.verification or {}) do
+  if value.invalid_verification then rows[#rows + 1] = '  ? invalid verification entry ignored' end
+  for i, item in ipairs(value.verification or {}) do
     local path = item.target ~= '' and '  ' .. target(turn, item.target) or ''
+    local unmapped = value.unmapped and value.unmapped[i]
+    if unmapped then path = '  ? unmapped verification target  ' .. label(unmapped) end
     rows[#rows + 1] = '  criterion  ' .. item.kind .. path
     add(rows, '    requirement  ', item.requirement)
     add(rows, '    condition  ', item.condition)
@@ -137,7 +140,16 @@ local function show(rows, turn, live, value, output)
   rows[start] = turn.heading
   add(rows, '  ', table.concat(turn.commentary))
   if value then
-    if value.status then rows[start] = rows[start] .. '  ·  ' .. value.status end
+    -- A provider can finish a turn before the plugin validates a single
+    -- edit. Only the request header describes the outcome of validation.
+    local status = value.status
+    if status == 'complete' then status = nil end
+    if #(value.required_targets or {}) > 0 and status ~= 'invalid' then
+      status = 'scope request'
+    elseif not status and value.proposal and #value.proposal.edits > 0 then
+      status = 'proposal'
+    end
+    if status then rows[start] = rows[start] .. '  ·  ' .. status end
     if value.risk then rows[start] = rows[start] .. '  ·  ' .. value.risk .. ' risk' end
     response(rows, turn, value)
     if #rows == start and rows[start] == turn.heading then rows[start] = rows[start] .. '  ·  ∅' end
@@ -164,6 +176,7 @@ function Log:finish(status)
   local state, record = self.state, self.record
   state.active[self] = nil
   record.lines[1] = self.header .. '  ·  ' .. label(status)
+  if status == '! scope' then record.lines[#record.lines + 1] = '! scope  ·  no edit applied' end
   if state.journal then
     if state.journal:append(record) then
       -- Defer reading previous sessions until the user opens the history.
@@ -195,22 +208,28 @@ end
 
 -- Completed blocks are immutable. While the panel is live, reuse the rows
 -- already rendered before the first changed block, including large diffs.
-function M.lines(workspace, root, previous)
+function M.lines(workspace, root, previous, focus)
   local state = cache(workspace, root)
-  if state.journal and not state.loaded then
+  if not focus and state.journal and not state.loaded then
     local ok = state.journal:read(function(entry)
       if valid(entry) then state.records[#state.records + 1] = entry end
     end)
     if not ok then state.session.warning = 'state' end
     state.loaded = true
   end
-  local records = vim.list_extend({}, state.records)
-  for log in pairs(state.active) do
+  local records = {}
+  local function current(log)
     local rows = vim.list_extend({}, log.record.lines)
     if log.turn then show(rows, log.turn, true) end
     records[#records + 1] = { stamp = log.record.stamp, lines = rows }
   end
-  table.sort(records, function(a, b) return a.stamp < b.stamp end)
+  if focus then
+    if focus.state == state then current(focus) end
+  else
+    vim.list_extend(records, state.records)
+    for log in pairs(state.active) do current(log) end
+    table.sort(records, function(a, b) return a.stamp < b.stamp end)
+  end
   local rows, offset, snapshot = {}, 0, { blocks = {}, ends = {} }
   local function append(block)
     local i = #snapshot.blocks + 1

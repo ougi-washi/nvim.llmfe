@@ -78,7 +78,7 @@ assert(start == #original and #delta == 0)
 for _, term in ipairs({
   'Checking callers.', 'read  lib/util.c:12  count 6  offset 3', 'references  start_io',
   'scope  lib/util.c:12–13',
-  'caller handles error', 'raw();', 'check return', 'Correction  ·  complete  ·  high risk',
+  'caller handles error', 'raw();', 'check return', 'Correction  ·  proposal  ·  high risk',
   'edit  src/main.c', '- old();\n+ new();\n+ ' .. huge, 'no arguments', 'reset?', 'behavior  src/main.c',
   'handle failures', 'returns zero', 'example  nil', 'expected  zero', 'Self review', 'warning  src/main.c:2',
   'missing guard', 'failure', 'add guard', 'Independent review', 'preview',
@@ -94,6 +94,33 @@ assert(file:append({ stamp = '0000000000.000000', lines = { 'bad\nline' } }))
 assert(file:append({ stamp = '0000000000.000000', lines = { 1 } }))
 assert(text(workspace(true)) == finished)
 print('ok - chronological public replies, streamed deltas, details, large diffs, isolated durable history')
+
+-- A complete provider response may still fail scope or local validation.
+-- The focused log should tell the truth without loading unrelated history.
+local focused, project = workspace(true), base .. '/focused'
+transcript.new(workspace(true), project, 'z', 'another task'):finish('cancelled')
+local rejected = transcript.new(focused, project, 'a', 'fix it')
+rejected:start('generate', { file_1 = 'a' })
+local value = protocol.decode({
+  status = 'complete', edits = { { target = 'file_2', before = 'old', after = 'new' } },
+  verification = { false, {
+    requirement = 'test caller', target = 'b', kind = 'behavior', condition = 'same result',
+    example = 'a', expected = 'a',
+  } },
+}, { { id = 'file_1', relative = 'a' } })
+assert(value and value.status == 'complete')
+rejected:answer(value)
+local lines = transcript.lines(focused, project, nil, rejected)
+local pending = table.concat(lines, '\n')
+assert(not rejected.state.loaded and not present(pending, 'another task') and not present(pending, 'complete'))
+assert(present(pending, 'Generate  ·  proposal') and present(pending, 'invalid verification entry ignored'))
+assert(present(pending, 'unmapped verification target  b'))
+assert(#transcript.lines(focused, other, nil, rejected) == 0)
+rejected:finish('! scope')
+lines = transcript.lines(focused, project, nil, rejected)
+assert(present(lines[1], '! scope') and lines[#lines] == '! scope  ·  no edit applied')
+assert(not rejected.state.loaded and present(text(focused, project), 'another task'))
+print('ok - focused output distinguishes provider proposals from scope failures')
 
 local secret = 'sk-' .. ('z'):rep(24)
 local private = transcript.new(ws, root, '', secret)

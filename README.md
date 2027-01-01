@@ -76,6 +76,10 @@ make demo     # Neovim 0.12+ · offline · deterministic edits
 | `Ctrl-R` then register | Paste a Neovim register |
 | `Esc` in prompt | Close without sending · keep draft in history and preserve any review |
 | `Enter` in prompt | Submit · confirm inferred scope |
+| `,a` or `g` on the blue running line | Open live output for this request |
+| `g` or `G` in Output | Jump to the latest line and follow new output |
+| `Enter` in focused Output | Open the waiting scope request or diff · no approval or edit yet |
+| `,a` / `Esc` in Output | Return to the source |
 | `? scope` · highlighted source | Enter allows this range · Backspace stops · Esc pauses |
 | `Alt-↑` / `Alt-↓` during review | Previous / next change in this request · wraps across files and includes decided changes |
 | `Alt-←` / `Alt-→` during review | Open change list / model output |
@@ -134,7 +138,7 @@ The project transcript remains readable after restart.
 ## Parallel edits
 
 ```text
-⠹  12   …  + cache.lua  return cache[id]   3s
+⠹  12   …  + cache.lua  return cache[id]   3s   ,a output
 ◆  36   …  → 80   ,a
    37   …  ▌
 ────────────────────────────────────────────────────
@@ -155,8 +159,16 @@ The project transcript remains readable after restart.
 
 The inline row follows public commentary, lookups and the code being edited.
 While the provider is silent, it shows the provider or current step and path.
-Open `:LLMFEHistory` for the full proposal, scope requests, findings and replies.
-Scroll up to read earlier output or press `G` to follow new output.
+Press `,a` on that row to see the instruction, replies and proposed changes.
+The panel stays on that request when other jobs finish. `:LLMFE!` inside it
+cancels that request. `:LLMFEHistory` shows the whole project instead.
+If a waiting change shares the running line, use `:LLMFE` to open the oldest review.
+
+Use `,a` for immediate access. Lowercase `g` waits for Neovim's `timeoutlen`
+so `gg`, `gd` and other longer commands still work. Existing `g` mappings take
+priority. With `notimeout`, use `,a`. Scroll up to pause following output.
+The label `proposal` means the model suggested edits. Wait for `↵ review`
+to open the diff, then choose each change. Only `:w` saves to disk.
 
 ```text
 stay put    → open inline
@@ -459,6 +471,13 @@ assumptions / questions   string arrays
 verification       target · requirement · condition · kind · example · expected
                    suggested test data only · successful execution comes from the runner
 ```
+
+`edits[].target` must match an approved `targets[].id`. For `verification[].target`,
+use an approved ID or `""` for a project-wide check. Put paths to tests or callers
+in `condition` or `example`. A path returned as a test target can only match a
+single approved range with that exact project-relative path. Unknown or ambiguous
+references stay unverified. Malformed test entries leave a gap in `:LLMFEReport`.
+Neither grants access to files or prevents review of an otherwise valid proposal.
 
 ## Verification
 

@@ -18,19 +18,19 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 REPO = Path(__file__).resolve().parents[1]
 
 
-def response(queries, edits):
+def response(queries, edits, verification=(), *, required_targets=(), status="unverified"):
     # Native structured-output clients validate the entire session schema.
     return json.dumps(
         dict(
             queries=queries,
             edits=edits,
-            status="unverified",
+            status=status,
             risk="low",
             findings=[],
-            required_targets=[],
+            required_targets=required_targets,
             assumptions=[],
             questions=[],
-            verification=[],
+            verification=verification,
         )
     )
 
@@ -80,9 +80,9 @@ def responses_api(index, answer):
     )
 
 
-def chat_completions(index, payload, answer):
+def chat_completions(index, payload, answer, compact):
     reply = answer
-    if index == 3:
+    if compact:
         # OpenCode validates section headings in its internal compaction reply.
         text = "\n".join(str(m["content"]) for m in payload["messages"])
         headings = re.findall(r"^#{2,3} .+", text, re.MULTILINE)
@@ -195,7 +195,7 @@ class FakeAPI(BaseHTTPRequestHandler):
         elif self.server.route == "/v1/messages":
             body = messages_api(index, payload, answer)
         else:
-            body = chat_completions(index, payload, answer)
+            body = chat_completions(index, payload, answer, index == len(self.server.answers) + 1)
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Content-Length", str(len(body.encode())))
@@ -214,11 +214,25 @@ def test(name):
         source, path, value = [secrets.token_hex(10) for _ in range(3)]
         server.value, server.found = value, []
         query = dict(op="read", path=path, query="", line=1, count=0, offset=0)
-        proposal = dict(target="file_1", before=source, after=value)
-        server.answers = {
-            1: response([query], []),
-            2: response([], [proposal]),
-        }
+        server.answers = {1: response([query], [])}
+        if name in ("codex", "opencode"):
+            extra = "shared"
+            grant = dict(path=extra, line=2, last=2, evidence=source,
+                         dependency="shared setting", correction="match dependency")
+            server.answers[2] = response([], [], required_targets=[grant], status="blocked")
+            # A provider can still send paths despite an ID-constrained schema.
+            criteria = [
+                dict(target=extra, kind="invariant", requirement="update shared setting",
+                     condition="matches dependency", example=source, expected=value),
+                dict(target=path, kind="regression", requirement="preserve dependency",
+                     condition="dependency stays unchanged", example=value, expected=value),
+            ]
+            proposal = dict(target="file_2", before=source, after=value)
+            server.answers[3] = response([], [proposal], criteria, status="complete")
+        else:
+            extra = None
+            server.answers[2] = response([], [dict(target="file_1", before=source, after=value)])
+        turns = len(server.answers)
         server.calls = []
         server.instructions = []
         server.tiers = []
@@ -243,6 +257,8 @@ def test(name):
             "GRAPH_VALUE": value,
             "NO_PROXY": "127.0.0.1,localhost",
         }
+        if extra:
+            env["GRAPH_EXTRA"] = extra
         for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
             env[key] = "http://127.0.0.1:1"
         if os.getenv("LLMFE_NATIVE_DEFAULTS"):
@@ -339,7 +355,7 @@ def test(name):
         finally:
             server.shutdown()
         assert server.found == [False, True], server.found
-        assert all(server.instructions[:2]) and server.instructions[-1], (
+        assert all(server.instructions[:turns]) and server.instructions[-1], (
             name,
             server.instructions,
         )
@@ -363,12 +379,12 @@ def test(name):
             )
             return
         # Pi may split compaction into a prior-turn summary and the active turn.
-        counts = {"codex": (7,), "opencode": (7,), "pi": (7, 8), "claude": (5,)}
+        counts = {"codex": (8,), "opencode": (8,), "pi": (7, 8), "claude": (5,)}
         assert len(server.calls) in counts[name], server.calls
         assert not any(tools for tools, _ in server.calls), server.calls
-        assert server.calls[4 if name == "opencode" else 2][1], server.calls
+        assert server.calls[turns + (2 if name == "opencode" else 0)][1], server.calls
         switching = ", A/B/A on one process" if name != "claude" else ""
-        print(f"ok - {name} native, 2 turns + compact{switching}, restart/resume, missing ID, 0 tools")
+        print(f"ok - {name} native, {turns} turns + compact{switching}, restart/resume, missing ID, 0 tools")
 
 
 if __name__ == "__main__":

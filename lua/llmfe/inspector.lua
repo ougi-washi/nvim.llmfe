@@ -32,13 +32,19 @@ local function preview(lines, cells)
   return s .. ((#lines > 1 or start + #sample <= #line) and ' …' or '')
 end
 
+local function owner_for(panel)
+  local owner = panel.owner
+  if owner and owner.serial == panel.serial then return owner end
+end
+
 local function change_lines(panel, width)
   local lines, styles, selected = {}, {}, nil
   local rows = changes.list(panel.workspace, panel.root)
+  local focused = owner_for(panel) or panel.review
   panel.rows = rows
   for i, row in ipairs(rows) do
     local h = row.hunk
-    if row.group == panel.review and row.index == row.group.index then
+    if row.group == focused and row.index == row.group.index then
       selected = i
     elseif not selected and h.target.path == panel.file then
       selected = i
@@ -72,10 +78,12 @@ local function change_lines(panel, width)
   return lines, styles, selected or 1
 end
 
-local history_hl = { ['- '] = 'Removed', ['+ '] = 'Added', ['❯'] = 'Title', ['›'] = 'DiagnosticInfo' }
+local history_hl = {
+  ['- '] = 'Removed', ['+ '] = 'Added', ['❯'] = 'Title', ['›'] = 'DiagnosticInfo', ['! '] = 'DiagnosticWarn',
+}
 local function history_lines(panel, refresh)
   local lines, offset, snapshot = require('llmfe.transcript').lines(panel.workspace, panel.root,
-    refresh and panel.snapshot)
+    refresh and panel.snapshot, panel.focus)
   panel.snapshot = snapshot
   local styles = {}
   for i, line in ipairs(lines) do
@@ -107,6 +115,15 @@ local function render(panel, refresh)
   local height = math.max(1, math.min(vim.o.lines - 4, math.floor(vim.o.lines * 0.7), total))
   local title = history and ' Output ' or ' Changes '
   local footer = history and ' Tab changes   Esc ' or ' ↵ jump   Tab output   Esc '
+  local owner = history and owner_for(panel)
+  if owner and owner.phase == 'paused' then
+    footer = ((owner.approval or owner.confirm) and ' ↵ scope  ' or ' ↵ review  ') .. footer
+  elseif owner and owner.activity then
+    local activity = owner.activity
+    if activity.stream and not activity.stream.message then
+      title = ' Output · ' .. fn.strtrans(activity.provider) .. ' … '
+    end
+  end
   local config = {
     relative = 'editor', width = width, height = height,
     row = math.max(0, math.floor((vim.o.lines - height - 2) / 2)),
@@ -144,9 +161,10 @@ local function render(panel, refresh)
   api.nvim_win_set_cursor(win, { math.max(1, math.min(total, selected)), reading and reading[2] or 0 })
 end
 
-function M.refresh(workspace)
+function M.refresh(workspace, log)
   local panel = workspace.panel
   if not panel or panel.scheduled then return end
+  if log and (panel.kind ~= 'history' or panel.focus and panel.focus ~= log) then return end
   panel.scheduled = true
   vim.defer_fn(function()
     panel.scheduled = false
@@ -170,10 +188,15 @@ function M.close(workspace, resume, destination)
   end
 end
 
-function M.open(workspace, kind)
+function M.open(workspace, kind, owner)
   if workspace.panel then
     local panel = workspace.panel
     if not owns_window(panel) then return M.close(workspace) end
+    if kind == 'history' and panel.focus and not owner then
+      -- An explicit :LLMFEHistory always restores the whole project.
+      panel.focus, panel.owner, panel.serial, panel.reading = nil, nil, nil, nil
+      if panel.kind == kind then return render(panel) end
+    end
     if panel.kind == kind then return end
     local cursor = api.nvim_win_get_cursor(panel.win)
     if panel.kind == 'changes' then panel.selected = panel.rows[cursor[1]]
@@ -185,11 +208,14 @@ function M.open(workspace, kind)
   if front.phase == 'switching' or front.phase == 'prompt' then return end
   local source = api.nvim_get_current_buf()
   local root = require('llmfe.scope').root(source, workspace.config)
-  if not root then return end
+  if not root or owner and owner.origin.root ~= root then return end
   local panel = {
     kind = kind, workspace = workspace, root = root, parent = api.nvim_get_current_win(),
     source = source, file = api.nvim_buf_get_name(source),
   }
+  if owner then
+    panel.owner, panel.serial, panel.focus = owner, owner.serial, owner.activity.log
+  end
   if front.phase == 'review' then
     panel.review, panel.page = front, front.view.page
     front:pending(front.issue)
@@ -200,15 +226,27 @@ function M.open(workspace, kind)
   panel.buf = buf
   render(panel)
   workspace.panel = panel
+  require('llmfe.goto_output').attach(workspace, buf)
   local function bind(key, callback)
-    vim.keymap.set('n', key, callback, { buf = buf, nowait = true, silent = true })
+    vim.keymap.set('n', key, function()
+      if workspace.panel == panel and api.nvim_get_current_win() == panel.win and api.nvim_get_current_buf() == buf then
+        callback()
+      end
+    end, { buf = buf, nowait = true, silent = true })
   end
   local function close() M.close(workspace, true) end
   bind('q', close)
   bind('<Esc>', close)
-  bind('<Tab>', function() M.open(workspace, panel.kind == 'history' and 'changes' or 'history') end)
+  bind('<Tab>', function() M.open(workspace, panel.kind == 'history' and 'changes' or 'history', panel.owner) end)
   bind('<CR>', function()
-    if panel.kind ~= 'changes' then return end
+    if panel.kind == 'history' then
+      local owner = owner_for(panel)
+      if owner and owner.phase == 'paused' then
+        M.close(workspace, false, owner)
+        if owner_for(panel) then workspace:jump(owner) end
+      end
+      return
+    end
     local row = panel.rows[api.nvim_win_get_cursor(panel.win)[1]]
     if not row then return end
     M.close(workspace, false, row.group)

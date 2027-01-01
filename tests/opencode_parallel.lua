@@ -44,7 +44,13 @@ http.request = function(req, callback)
   elseif path == 'session/' .. id then
     reply({ data = sessions[id] })
   elseif path:match('/prompt$') then
-    sessions[id].prompt = req.body.text:match('([^\n]+)$')
+    -- OpenCode receives the per-turn schema as JSON in the prompt.
+    local raw, prompt = req.body.text:match('([^\n]+)\n([^\n]+)$')
+    local fields = vim.json.decode(raw).schema.properties
+    assert(vim.deep_equal(fields.edits.items.properties.target.enum, { prompt }))
+    local criteria = fields.verification.items.properties.target.enum
+    assert(vim.deep_equal(vim.fn.sort(criteria), { '', prompt }))
+    sessions[id].prompt = prompt
     -- All forks deliberately share message IDs. Emit a replay, private
     -- metadata, then output for the new turn before the prompt reply.
     emit(id, 'inbox.delivered', { inboxID = 'previous' })
@@ -74,7 +80,9 @@ end
 local function send(a, key)
   streams[key] = ''
   local function observe(text) streams[key] = streams[key] .. text end
-  a.request({ id = key, prompt = key, system = 'json', schema = {}, on_output = observe }, function(err, value, id)
+  local schema = require('llmfe.protocol').schema({ key }, true)
+  local request = { id = key, prompt = key, system = 'json', schema = schema, on_output = observe }
+  a.request(request, function(err, value, id)
     assert(not results[key])
     results[key] = { err = err, value = value, id = id }
   end)

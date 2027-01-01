@@ -17,7 +17,9 @@ local count = 0
 local function send(adapter, prompt)
   local result = { text = '', commentary = '' }
   -- IDs are local to the caller. Different adapters can submit the same one.
-  local request = { id = 1, prompt = prompt, system = 'json', schema = { type = 'object' } }
+  -- Change the permissible target on every turn, including thread reuse.
+  local schema = require('llmfe.protocol').schema({ prompt }, true)
+  local request = { id = 1, prompt = prompt, system = 'json', schema = schema }
   request.on_output = function(text, kind)
     local field = kind or 'text'
     result[field] = result[field] .. text

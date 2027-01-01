@@ -62,14 +62,17 @@ end
 
 local first = open()
 -- A generated, extension-free dependency is discoverable only by asking
--- the editor for it. Both protocol rounds must use one native session.
+-- the editor for it. All protocol rounds must use one native session.
 local llmfe, id, rounds = require('llmfe'), nil, 0
 local root = vim.fn.tempname()
 vim.fn.mkdir(root, 'p')
-local source, dep = vim.env.GRAPH_SOURCE, vim.env.GRAPH_PATH
+local source, dep, extra = vim.env.GRAPH_SOURCE, vim.env.GRAPH_PATH, vim.env.GRAPH_EXTRA
+local before = { 'first', source, 'last' }
+if extra then vim.fn.writefile(before, root .. '/' .. extra) end
 vim.fn.writefile({ source }, root .. '/input')
 vim.fn.writefile({ vim.env.GRAPH_VALUE }, root .. '/' .. dep)
 vim.cmd.edit(root .. '/input')
+local original = vim.api.nvim_get_current_buf()
 llmfe.setup({
   root = root,
   memory = { persist = false },
@@ -77,7 +80,19 @@ llmfe.setup({
     capabilities = first.capabilities,
     request = function(req, cb)
       rounds = rounds + 1
-      if rounds > 1 then assert(#vim.json.decode(req.prompt).context == 0, 'replayed native context') end
+      if rounds == 2 then assert(#vim.json.decode(req.prompt).context == 0, 'replayed native context') end
+      if extra then
+        local fields = req.schema.properties
+        local ids = rounds == 3 and { 'file_1', 'file_2' } or { 'file_1' }
+        assert(vim.deep_equal(fields.edits.items.properties.target.enum, ids))
+        ids[#ids + 1] = ''
+        assert(vim.deep_equal(fields.verification.items.properties.target.enum, ids))
+        if rounds == 3 then
+          local targets = vim.json.decode(req.prompt).targets
+          local t = targets[2]
+          assert(#targets == 2 and t.id == 'file_2' and t.path == extra and t.line == 2 and t.text == source)
+        end
+      end
       first.request(req, function(err, answer, session)
         assert(session and (not id or id == session), err or 'session changed')
         id = session
@@ -89,8 +104,31 @@ llmfe.setup({
 llmfe.edit('project_alpha ' .. source)
 assert(vim.wait(20000, function() return llmfe.status().phase ~= 'generating' end, 5))
 assert(llmfe.status().phase == 'review' and rounds == 2, vim.inspect(llmfe.status()))
+if extra then
+  assert(llmfe.status().approval and vim.fn.bufloaded(root .. '/' .. extra) == 0)
+  assert(vim.api.nvim_buf_get_lines(original, 0, 1, true)[1] == source)
+  assert(vim.deep_equal(vim.fn.readfile(root .. '/' .. extra), before))
+  vim.api.nvim_feedkeys(vim.keycode('<CR>'), 'mx', false)
+  assert(vim.wait(20000, function() return llmfe.status().phase ~= 'generating' end, 5))
+  local status = llmfe.status()
+  assert(status.phase == 'review' and rounds == 3 and not status.approval, vim.inspect(status))
+  assert(vim.fn.expand('%:t') == extra and vim.deep_equal(vim.fn.getline(1, '$'), before))
+  local criteria = llmfe.report().requirements
+  assert(#criteria == 2 and criteria[1].target == 'file_2' and criteria[1].path == extra, vim.inspect(criteria))
+  assert(criteria[2].unmapped and criteria[2].target == '' and #criteria[2].locations == 0)
+  assert(llmfe.status().total == 1 and llmfe.report().verification.status ~= 'passed')
+end
 vim.api.nvim_feedkeys(vim.keycode('<CR>'), 'mx', false)
-assert(vim.fn.getline(1) == vim.env.GRAPH_VALUE and vim.fn.readfile(root .. '/input')[1] == source)
+if extra then
+  assert(vim.deep_equal(vim.fn.getline(1, '$'), { 'first', vim.env.GRAPH_VALUE, 'last' }))
+  assert(vim.deep_equal(vim.fn.readfile(root .. '/' .. extra), before))
+  assert(vim.api.nvim_buf_get_lines(original, 0, 1, true)[1] == source)
+else
+  assert(vim.fn.getline(1) == vim.env.GRAPH_VALUE)
+end
+assert(vim.fn.readfile(root .. '/input')[1] == source)
+local dependency = root .. '/' .. dep
+assert(vim.fn.readfile(dependency)[1] == vim.env.GRAPH_VALUE and vim.fn.bufloaded(dependency) == 0)
 vim.fn.delete(root, 'rf')
 if first.compact then
   await(function(cb) first.compact('[{"path":"offline.lua","accepted":true}]', cb) end)

@@ -23,7 +23,9 @@ local function line_color(group, hl, fallback, dark_bg, light_bg)
 end
 
 local function stop_progress(self)
+  local item = active[self]
   active[self] = nil
+  if item and item.release then item.release() end
   if timer and not next(active) then
     fn.timer_stop(timer)
     timer = nil
@@ -51,11 +53,15 @@ local function progress_layout(self, item, row)
   if item.last == item.message and item.seconds == seconds then return end
   item.last, item.seconds = item.message, seconds
   local stamp = seconds > 0 and ('  %ds'):format(seconds) or ''
-  local needed = fn.strdisplaywidth(item.message .. stamp)
+  local hint = item.key and '  ' .. item.key .. ' output' or ''
+  local needed = fn.strdisplaywidth(item.message .. stamp .. hint)
   item.below = needed > item.free and item.free < math.min(32, item.room)
   local space = item.below and item.room or item.free
+  if item.key and space < fn.strdisplaywidth(hint) + 10 then hint = '  ' .. item.key end
+  if space < fn.strdisplaywidth(hint) + 6 then hint = '' end
+  space = space - fn.strdisplaywidth(hint)
   if space < #stamp + 8 then stamp = '' end
-  item.stamp = stamp
+  item.stamp, item.hint = stamp, hint
   item.label = text.trailing(item.message, math.max(1, space - #stamp))
 end
 
@@ -66,6 +72,7 @@ local function draw_progress(self, row)
   progress_layout(self, item, row)
   local prefix = item.inline and '  ' .. glyph .. ' ' or '  '
   local label = { { prefix .. item.label, item.color }, { item.stamp, 'Comment' } }
+  if item.hint ~= '' then label[#label + 1] = { item.hint, 'Special' } end
   local opts = {
     id = 1, line_hl_group = 'LlmfeProgress', sign_text = glyph,
     sign_hl_group = 'DiagnosticInfo', hl_mode = 'combine', priority = 60,
@@ -79,11 +86,16 @@ local function draw_progress(self, row)
   api.nvim_buf_set_extmark(self.buf, self.ns, row, 0, opts)
 end
 
+function View:progress_row()
+  if active[self] and api.nvim_buf_is_loaded(self.buf) then
+    return api.nvim_buf_get_extmark_by_id(self.buf, self.ns, 1, {})[1]
+  end
+end
+
 local function animate()
   frame = frame % #frames + 1
   for self in pairs(active) do
-    local buf = self.buf
-    local row = api.nvim_buf_is_loaded(buf) and api.nvim_buf_get_extmark_by_id(buf, self.ns, 1, {})[1]
+    local row = self:progress_row()
     if row then
       draw_progress(self, row)
     else
@@ -206,14 +218,18 @@ end
 
 local function mark(self, row, col, opts) api.nvim_buf_set_extmark(self.buf, self.ns, row, col, opts) end
 
-function View:progress(buf, row, message)
+function View:progress(buf, row, message, workspace)
   if not api.nvim_buf_is_loaded(buf) then return self:clear() end
   if not active[self] or self.buf ~= buf then
     self:clear()
     self.buf = buf
     api.nvim__ns_set(self.ns, { wins = {} })
     line_color('LlmfeProgress', 'DiagnosticInfo', 0x539bf5, 236, 254)
-    active[self] = { started = vim.uv.hrtime() }
+    local key = workspace and workspace.config.key_hint
+    active[self] = {
+      started = vim.uv.hrtime(), key = key and key ~= ':LLMFE' and fn.keytrans(vim.keycode(key)) or nil,
+      release = workspace and require('llmfe.goto_output').attach(workspace, buf),
+    }
   end
   active[self].message = message
   active[self].color = message:match('^%+ ') and 'Added' or message:match('^− ') and 'Removed' or 'DiagnosticInfo'

@@ -60,6 +60,9 @@ function M.schema(ids, explore)
   local session = explore and explore_schema or direct_schema
   local turn = vim.deepcopy(session)
   turn.properties.edits.items.properties.target = { type = 'string', enum = ids }
+  local checks = vim.list_extend({}, ids)
+  checks[#checks + 1] = ''
+  turn.properties.verification.items.properties.target = { type = 'string', enum = checks }
   return turn, session
 end
 
@@ -92,7 +95,44 @@ local function valid(value, spec)
     and not value:find('[%z\1-\8\11-\31\127]') and (not spec.enum or vim.tbl_contains(spec.enum, value))
 end
 
-function M.decode(output)
+-- Some providers treat the schema as guidance. A test may describe a
+-- read-only caller, but only an approved ID can bind it to a specific edit.
+-- Never resolve a provider-supplied path on disk or use it for edit access.
+local function verification(entries, targets, meta)
+  local criteria, ids, paths = {}, {}, {}
+  meta.verification = criteria
+  if not vim.islist(entries) then
+    meta.invalid_verification = true
+    return
+  end
+  if #entries == 0 then return end
+  for _, t in ipairs(targets or {}) do
+    ids[t.id] = true
+    local path = t.relative
+    if path and path ~= '' then
+      -- Multiple sanctioned ranges in a single file cannot be disambiguated by name.
+      paths[path] = paths[path] == nil and t.id or false
+    end
+  end
+  for _, entry in ipairs(entries) do
+    if valid(entry, extra.verification.items) then
+      local item = vim.tbl_extend('force', {}, entry)
+      if targets and item.target ~= '' and not ids[item.target] then
+        item.target = paths[item.target] or ''
+        if item.target == '' then
+          meta.unmapped = meta.unmapped or {}
+          -- Keep the original label for the transcript only.
+          meta.unmapped[#criteria + 1] = entry.target
+        end
+      end
+      criteria[#criteria + 1] = item
+    else
+      meta.invalid_verification = true
+    end
+  end
+end
+
+function M.decode(output, targets)
   if type(output) == 'string' then
     local ok, decoded = pcall(vim.json.decode, output)
     if not ok then return nil, 'json' end
@@ -102,7 +142,9 @@ function M.decode(output)
   local envelope = { queries = output.queries, edits = output.edits }
   local meta = {}
   for key, value in pairs(output) do
-    if key ~= 'edits' and key ~= 'queries' then
+    if key == 'verification' then
+      verification(value, targets, meta)
+    elseif key ~= 'edits' and key ~= 'queries' then
       if not extra[key] or not valid(value, extra[key]) then return nil, 'schema' end
       meta[key] = value
     end

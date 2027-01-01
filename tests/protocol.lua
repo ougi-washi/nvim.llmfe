@@ -23,6 +23,21 @@ local function input()
 end
 local turn = input()
 local schema = turn.request.schema
+local protocol = require('llmfe.protocol')
+local function target_enum(s, field)
+  return s.properties[field].items.properties.target.enum
+end
+for _, discovery in ipairs({ true, false }) do
+  local ids = { 'file_1', 'file_2' }
+  local output, session = protocol.schema(ids, discovery)
+  assert(vim.deep_equal(target_enum(output, 'edits'), { 'file_1', 'file_2' }))
+  assert(vim.deep_equal(target_enum(output, 'verification'), { 'file_1', 'file_2', '' }))
+  assert(not target_enum(session, 'verification') and not target_enum(session, 'edits'))
+  assert(#ids == 2 and not vim.tbl_contains(ids, ''))
+  assert(vim.deep_equal(target_enum(protocol.schema({ 'file_7' }, discovery), 'verification'), { 'file_7', '' }))
+end
+assert(vim.deep_equal(target_enum(schema, 'verification'), { 'file_1', '' }))
+assert(turn.request.system:find('verification[].target', 1, true))
 for _, field in ipairs({ 'edits', 'queries', 'findings', 'required_targets', 'assumptions', 'verification', 'status' }) do
   assert(schema.properties[field], 'missing response field ' .. field)
 end
@@ -44,12 +59,27 @@ assert(report.assumptions[1] == 'one reader' and report.metrics.model_ms >= 0)
 assert(vim.b.changedtick == tick)
 api.nvim_feedkeys(vim.keycode('<BS>'), 'mx', false)
 assert(llmfe.report().decisions.rejected == 1)
+-- Optional test suggestions confer no capability. Invalid entries must
+-- neither suppress a reviewable edit nor become verified evidence.
+for _, invalid in ipairs({ { status = 'passed', command = { 'unknown' } }, vim.NIL, false, 'bad' }) do
+  local decoded = assert(protocol.decode({ edits = edits, verification = invalid }, turn.request.targets))
+  assert(decoded.invalid_verification and #decoded.verification == 0 and #decoded.proposal.edits == 1)
+  input().done(nil, { edits = edits, verification = { invalid, condition } })
+  wait(function() return llmfe.status().phase == 'review' end)
+  local r = llmfe.report()
+  assert(r.status == 'unverified' and r.verification.status ~= 'passed')
+  assert(#r.requirements == 1 and r.requirements[1].path == path and #r.requirements[1].checks == 0)
+  assert(table.concat(r.coverage.gaps):find('verification', 1, true))
+  assert(not vim.inspect(r):find('unknown', 1, true))
+  api.nvim_feedkeys(vim.keycode('<BS>'), 'mx', false)
+end
 for _, invalid in ipairs({
-  { edits = edits, verification = { { status = 'passed', command = { 'unknown' } } } },
   { edits = edits, status = 'passed' },
   { edits = edits, findings = { { evidence = name, path = '../other' } } },
   { edits = edits, required_targets = { { path = '../other' } } },
   { edits = edits, assumptions = 'not an array' },
+  { edits = edits, unmapped = { 'other' } },
+  { edits = edits, invalid_verification = false },
   { edits = edits, run = 'never' },
 }) do
   input().done(nil, invalid)

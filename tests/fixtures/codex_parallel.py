@@ -90,6 +90,11 @@ for line in sys.stdin:
         threads[thread] += 1
         turn = str(threads[thread])
         prompt = params["input"][0]["text"]
+        targets = [t["id"] for t in json.loads(prompt)["targets"]] if prompt.startswith("{") else [prompt]
+        fields = params["outputSchema"]["properties"]
+        assert fields["edits"]["items"]["properties"]["target"]["enum"] == targets
+        criteria = fields["verification"]["items"]["properties"]["target"]["enum"]
+        assert sorted(criteria) == sorted(["", *targets])
         active[thread] = turn, prompt
         reply(turn=dict(id=turn))
         event("turn/started", thread, turn=dict(id=turn))

@@ -16,8 +16,10 @@ Accepted decisions are history. Do not confuse previous output with the current 
 Use stage=generate to propose edits. On correct, address the supplied defects and return a complete replacement
 proposal against ORIGINAL targets. On self_review or independent_review inspect the combined before/after
 files. Return findings or missing dependencies, edits empty. Do not justify a previous answer.
-For each requested behavior supply an observable condition and location in verification. Include concrete
-test inputs and expected outputs if useful. Never claim execution. Include applicable constraints only.
+For each requested behavior supply an observable condition in verification. Set verification[].target to
+one exact targets[].id or "" for a project-wide check. Never put a file path in target. Describe test files
+and read-only callers in condition or example. Include concrete inputs and expected outputs if useful.
+Never claim execution. Include applicable constraints only.
 Check definitions, consumers, pre/postconditions, invariants, side effects and error paths. Trace ownership,
 lifetime, aliasing, initialization, mutation, partial writes, transitions, reentry, ordering, synchronization,
 failure, cancellation, retry, cleanup, invalid inputs and limits where relevant. Compare observable behavior,

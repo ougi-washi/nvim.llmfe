@@ -116,8 +116,8 @@ function Workspace:started(edit)
   self:refresh()
 end
 
-function Workspace:jump()
-  local next_edit = self.next_review
+function Workspace:jump(target)
+  local next_edit = target or self.next_review
   if not next_edit or next_edit.phase ~= 'paused' then return end
   if self.front.phase == 'switching' or self.front.phase == 'prompt' then return end
   local mode = vim.fn.mode()
@@ -196,7 +196,10 @@ function Workspace.new(config)
   return self
 end
 
-local function pointed(edit, buf, row, col)
+local function pointed(edit, buf, row, col, phase)
+  -- The visible progress mark can move to a newly approved range, and
+  -- always refers to a single line. Cancellation can still use the full range.
+  if phase == 'generating' then return edit.view.buf == buf and edit.view:progress_row() == row end
   local retry = edit.retry
   if
     retry
@@ -224,7 +227,7 @@ function Workspace:at_cursor(phase)
       edit.phase ~= 'draft'
       and (edit.phase ~= 'idle' or edit.outcome)
       and (not phase or edit.phase == phase)
-      and pointed(edit, buf, pos[1] - 1, pos[2])
+      and pointed(edit, buf, pos[1] - 1, pos[2], phase)
     then
       if edit == self.front then return edit end
       if not best or (edit.request_id or 0) > (best.request_id or 0) then best = edit end
@@ -233,9 +236,24 @@ function Workspace:at_cursor(phase)
   return best
 end
 
+function Workspace:running_at_cursor()
+  return self:at_cursor('generating')
+end
+
+function Workspace:output_at_cursor()
+  local edit = self:running_at_cursor()
+  if not edit or not edit.activity then return end
+  inspector.open(self, 'history', edit)
+  return self.panel and self.panel.owner == edit
+end
+
 function Workspace:current()
+  local panel = self.panel
+  if panel and panel.owner and panel.buf == api.nvim_get_current_buf() and panel.owner.serial == panel.serial then
+    return panel.owner
+  end
   if self.front.phase == 'review' or self.front.phase == 'prompt' then return self.front end
-  local near = self:at_cursor()
+  local near = self:running_at_cursor() or self:at_cursor()
   if near then return near end
   if self.front.phase ~= 'idle' then return self.front end
   for _, edit in ipairs(self.edits) do
@@ -245,7 +263,11 @@ function Workspace:current()
 end
 
 function Workspace:invoke(instruction, explicit, command)
-  if self.panel then return end
+  if self.panel then
+    if not instruction and not explicit and not command and self.panel.buf == api.nvim_get_current_buf()
+        and vim.fn.mode() == 'n' then inspector.close(self, true) end
+    return
+  end
   if next(self.drafts) then self:sync_prompt() end
   local front = self.front
   if front.phase == 'switching' then return end
@@ -260,6 +282,9 @@ function Workspace:invoke(instruction, explicit, command)
   if plain and front.phase == 'review' then return front:invoke(instruction) end
   local edit
   if plain and not instruction then
+    -- A waiting diff can overlap the progress hint. :LLMFE still jumps
+    -- to that diff, while the hinted shortcut follows the running job.
+    if not command and self:output_at_cursor() then return end
     edit = self:at_cursor('paused')
     -- A manual edit can move a selected hunk while its preview is active.
     if not edit and front.phase == 'paused' and front.origin.selected and front.focus then
@@ -285,6 +310,8 @@ function Workspace:invoke(instruction, explicit, command)
 end
 
 function Workspace:reset(all)
+  local panel = self.panel
+  local focused = panel and panel.buf == api.nvim_get_current_buf() and panel.owner
   inspector.close(self)
   if all then
     self:stop_checks()
@@ -295,7 +322,10 @@ function Workspace:reset(all)
     self:refresh()
   else
     self.front:focus_changed()
-    local current = self:current()
+    -- Closing the panel returns to a source that another job may share.
+    -- Never redirect a targeted cancellation to a sibling or reused editor.
+    if focused and focused.serial ~= panel.serial then return end
+    local current = focused or self:current()
     if current.phase == 'idle' then
       local root = require('llmfe.scope').root(api.nvim_get_current_buf(), self.config)
       local report = root and self.inspections[root]

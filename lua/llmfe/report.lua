@@ -38,17 +38,17 @@ local function locations(hunks, target)
   return rows
 end
 
-function M.trace(report, plan, criteria, checked)
+function M.trace(report, plan, value, checked)
   local paths = {}
   for _, target in ipairs(plan.targets) do paths[target.id] = target.relative end
-  local requirements = {}
-  for _, item in ipairs(criteria or {}) do
-    if item.target ~= '' and not paths[item.target] then return nil, 'scope' end
+  local requirements, criteria = {}, value.verification or {}
+  for index, item in ipairs(criteria) do
     local row = vim.deepcopy(item)
     row.path = paths[item.target]
     row.origin = 'model'
     row.checks = {}
-    row.locations = locations(checked.hunks, item.target ~= '' and item.target or nil)
+    if value.unmapped and value.unmapped[index] then row.unmapped = true end
+    row.locations = row.unmapped and {} or locations(checked.hunks, item.target ~= '' and item.target or nil)
     requirements[#requirements + 1] = row
   end
   if #requirements == 0 then
@@ -63,7 +63,7 @@ function M.trace(report, plan, criteria, checked)
       revision = file.revision,
     }
   end
-  return true
+  return criteria
 end
 
 function M.verified(report, result)
@@ -71,15 +71,22 @@ function M.verified(report, result)
   local metrics = report.metrics
   metrics.verification_ms = metrics.verification_ms + (result.duration_ms or 0)
   metrics.cache_hits = metrics.cache_hits + (result.cache_hits or 0)
+  -- Recompute coverage on every run, including checks of accepted text.
+  local gaps = report.coverage.gaps
+  for i = #gaps, 1, -1 do
+    if gaps[i] == 'unmapped behavior' then table.remove(gaps, i) end
+  end
   for i, item in ipairs(report.requirements) do
     item.checks = {}
     for _, check in ipairs(result.checks or {}) do
-      if check.status == 'passed' and vim.tbl_contains(check.coverage or {}, i) then
+      if item.origin == 'model' and #item.locations > 0 and check.status == 'passed'
+          and vim.tbl_contains(check.coverage or {}, i) then
         -- The runner is evidence that a command ran. Only an explicit test
         -- association can establish that a particular behavior was exercised.
         item.checks[#item.checks + 1] = check.name
       end
     end
+    if result.status == 'passed' and #item.checks == 0 then M.gap(report, 'unmapped behavior') end
   end
 end
 
