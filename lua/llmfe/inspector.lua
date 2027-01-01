@@ -231,7 +231,7 @@ local function render(panel, refresh)
     relative = 'editor', width = width, height = height,
     row = math.max(0, math.floor((vim.o.lines - height - 2) / 2)),
     col = math.max(0, math.floor((vim.o.columns - width - 2) / 2)),
-    title = { { title, 'Title' } }, footer = { { footer, 'Comment' } }, footer_pos = 'right',
+    title = { { title, 'Title' } }, footer = { { footer, 'Comment' } }, footer_pos = 'left',
   }
   if win then
     api.nvim_win_set_config(win, config)

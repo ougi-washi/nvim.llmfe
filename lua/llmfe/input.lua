@@ -56,7 +56,7 @@ function M.open(opts, callback)
       border = 'rounded',
       title = { { ' ' .. (opts.label or '❯') .. ' ', 'DiagnosticInfo' } },
       footer = hint(width),
-      footer_pos = 'right',
+      footer_pos = 'left',
       noautocmd = true,
     })
     wo = vim.wo[win]

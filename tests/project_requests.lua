@@ -27,6 +27,7 @@ end
 local function picker()
   feed(',a')
   assert(title('Requests') and not vim.bo.modifiable and not see('unrelated'))
+  assert(api.nvim_win_get_config(0).footer_pos == 'left')
   assert(see('alpha') and see('beta') and fn.getline('$'):match('%+%s*New'))
 end
 

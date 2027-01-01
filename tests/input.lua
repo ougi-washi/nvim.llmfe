@@ -19,6 +19,7 @@ local function prompt(sequence)
   keys(sequence or ',a')
   mode('i')
   assert(exec('return vim.api.nvim_get_current_win() ~= source_win and vim.api.nvim_win_get_height(0) >= 3'))
+  assert(rpc('win_get_config', 0).footer_pos == 'left')
 end
 local function body() return table.concat(rpc('buf_get_lines', 0, 0, -1, false), '\n') end
 local function browse(sequence, expected)

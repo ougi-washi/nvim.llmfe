@@ -40,6 +40,7 @@ assert(llmfe.status().activity == 'project one activity')
 open(two)
 assert(llmfe.status().running == 1 and not llmfe.status().activity)
 vim.cmd('LLMFEHistory')
+assert(api.nvim_win_get_config(0).footer_pos == 'left')
 assert(not llmfe.status().activity and vim.trim(first(0)) == '∅')
 feed('<Esc>')
 pending.done(nil, { edits = {} })
@@ -67,6 +68,7 @@ local columns = vim.o.columns
 vim.o.columns = 32
 vim.cmd('doautocmd VimResized')
 wait(function() return api.nvim_win_get_width(0) <= 28 end)
+assert(api.nvim_win_get_config(0).footer_pos == 'left')
 for i, glyph in ipairs({ '✓', '✗' }) do
   local row = fn.getline(i)
   assert(fn.strdisplaywidth(row) <= api.nvim_win_get_width(0), row)
