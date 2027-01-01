@@ -84,14 +84,14 @@ assert(llmfe.status().total == edits, vim.inspect(llmfe.status()))
 local times = {}
 for i = 1, 200 do
   local started = now()
-  T.feed('<M-Down>')
+  T.feed('<Down>')
   vim.cmd('redraw')
   assert(llmfe.status().index == i + 1)
   times[i] = now() - started
 end
 local result = p95(times)
 io.stdout:write(
-  ('%d edits · Alt-Down + redraw p95 %.2f ms · max %.2f ms\n'):format(edits, result, times[#times])
+  ('%d edits · Down + redraw p95 %.2f ms · max %.2f ms\n'):format(edits, result, times[#times])
 )
 assert(result < 16, 'navigation p95 exceeded 16 ms')
 assert(llmfe.rollback())

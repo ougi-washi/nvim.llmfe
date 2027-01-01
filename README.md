@@ -34,11 +34,13 @@ Native mode requires Neovim 0.12+, Linux user namespaces, `/usr/bin/bwrap` and a
 | Running line or native error | `,a` | Open this request's output |
 | Output showing `↵ retry` | Enter | Restore the prompt without sending |
 | Waiting change ◆ | `,a` | Jump to the diff |
-| Review | Alt-↑ / Alt-↓ | Previous / next edit across files |
-| Review | Alt-← / Alt-→ | Changes / output and evidence |
+| Focused diff | ↑ / ↓ | Previous / next edit across files |
+| Diff or panel | ← / → | Changes / Output and evidence |
+| Panel | ↑ / ↓ · Tab | Move through rows · switch panels |
 | Changes | Enter | Jump to the selected edit |
 | Focused edit after completion | `,a` / Tab | Refine / compare versions |
-| Prompt, panel or review | Esc | Close or pause |
+| Prompt or panel | Esc | Close and return to the source or diff |
+| Focused diff | Esc | Pause review and restore normal arrows |
 
 `●` pending · `✓` kept · `✗` declined · `+` outside the original focus · `!` conflict or error
 

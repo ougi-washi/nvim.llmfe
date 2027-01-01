@@ -447,7 +447,6 @@ function M.start(edit, plan, origin, focus)
   edit.cancel_io = function() run:detach(true) end
   edit.reopened, edit.issue, edit.stale = nil, nil, nil
   buffers.begin(edit, run)
-  require('llmfe.native.keys').attach(workspace, origin.buf)
   run:open(names)
 end
 

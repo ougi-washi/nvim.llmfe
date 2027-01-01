@@ -262,6 +262,7 @@ local function circled(n) return n <= 20 and vim.fn.nr2char(0x245f + n) or tostr
 
 function M.hint(o, page, pages, gutter, columns)
   local fields, used = {}, 0
+  local navigation
   local function add(text, hl, position)
     local cells = width(text)
     if used + #fields + cells > columns then return false end
@@ -272,6 +273,7 @@ function M.hint(o, page, pages, gutter, columns)
   if o.stale then
     add('! stale', 'DiagnosticWarn')
     if o.decision ~= 'accepted' then add(o.key .. ' ↻', 'DiagnosticInfo') end
+    navigation = #fields + 1
   else
     -- Reserve the decision keys first, even in an eight-cell split.
     if not o.explanation and o.decision == 'accepted' and columns >= width('↵ keep  ⌫ undo') then
@@ -284,6 +286,7 @@ function M.hint(o, page, pages, gutter, columns)
       add(o.readonly and '↵ 🔒' or '↵ ✓', o.readonly and 'DiagnosticWarn' or 'Added')
       add('⌫ ✗', 'Removed')
     end
+    local choices = #fields
     if o.decision then
       local sign, hl = M.decision(o.decision)
       add(sign, hl, 1)
@@ -292,6 +295,7 @@ function M.hint(o, page, pages, gutter, columns)
     if o.conflict then add('!', 'DiagnosticWarn', 1) end
     if o.issue then add(o.issue, 'DiagnosticWarn', 1) end
     add(o.index .. '/' .. o.total, 'Title', 1)
+    navigation = #fields - choices + 1
     local before_page = #fields + 1
     if pages > 1 then
       local count = page .. '/' .. pages
@@ -300,11 +304,16 @@ function M.hint(o, page, pages, gutter, columns)
     if o.variants > 1 then
       add('Tab ' .. circled(o.variant) .. '/' .. circled(o.variants), 'Special', before_page)
     end
-    if not o.approval then add(o.key .. (o.running and ' output' or ' ↻'), 'DiagnosticInfo', before_page) end
+    if not o.approval and not o.running then add(o.key .. ' ↻', 'DiagnosticInfo', before_page) end
   end
-  if o.actions.move and o.total > 1 then add('Alt↑↓', 'Special') end
-  if o.actions.changes then add('Alt← list', 'Special') end
-  if o.actions.history then add('Alt→ output', 'Special') end
+  -- Put navigation next to the counter without crowding out decisions.
+  if o.actions.move and o.total > 1 and add('↑↓', 'Special', navigation) then
+    navigation = navigation + 1
+  end
+  if o.actions.history then
+    local label = o.actions.changes and '← list  → output' or '→ output'
+    if not add(label, 'Special', navigation) then add(o.actions.changes and '←→' or '→', 'Special', navigation) end
+  end
   add('Esc ⏸', 'Comment')
   local space = o.actions.history and '  ' or '   '
   local gap = (used + #space * (#fields - 1) + gutter <= columns) and space or ' '

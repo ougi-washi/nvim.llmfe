@@ -37,14 +37,14 @@ Switch buffers to leave a prompt open. Return to resume typing. Project
 history survives restarts with memory.persist enabled. Recall restores text
 only, so select the intended code before sending it again.
 
-Review ~
+Focused diff ~
   Enter                    Keep this version and advance
   Backspace                Undo or decline this edit and advance
-  Alt-Up / Alt-Down        Previous / next edit, including decided edits
-  Alt-Left / Alt-Right     Changes / Output and evidence
+  Up / Down                Previous / next edit, including decided edits
+  Left / Right             Changes / Output and evidence
   Tab                      Preview another version of this edit
   PageUp / PageDown        Scroll a long diff
-  Esc                      Pause review and restore normal keys
+  Esc                      Pause review and restore normal arrows
 
   ● pending    ✓ kept    ✗ declined    + extra scope    ! conflict or error
 
@@ -55,13 +55,14 @@ Open |:LLMFEChanges| to revisit a decision in this Neovim session. Jump to
 the edit, then press Backspace to undo a ✓ or Enter to keep a ✗.
 
 Changes and Output ~
-  j / k or arrows          Move through rows
+  Up / Down or k / j       Move through rows
+  Left / Right             Show Changes / Output
   /                        Search
   Tab                      Switch between Changes and Output
   Enter in Changes         Jump to the diff, or confirm a Disk operation
   Enter in Output          Follow the footer action (review, scope or retry)
   g or G in Output         Follow the latest activity again
-  Esc or q                 Return to the source
+  Esc or q                 Return to the diff or source
 
 For parallel work, start another request on a different line. Use ,a on the
 running line to follow one request or |:LLMFEHistory| for the whole project.
@@ -98,14 +99,14 @@ Recovery                                                        *llmfe-retry*
 
 Native error        Press ,a on the error. At ↵ retry, Enter restores the
                     prompt. Press Enter again to send. Esc keeps the error.
-Partial failure     Use Alt-Right for the error. Review any visible edits.
+Partial failure     Press Right in the diff to inspect the error.
 Isolated error      Press ,a to reopen the prompt or :LLMFE! to dismiss.
 Failed refinement   The previous decision stays intact. Use ,a on the failed
                     version to inspect and retry that refinement.
 Conflict (!)        Your typing stays visible. Backspace keeps your text.
                     Enter asks before replacing overlapping text.
 Stale selection     Reselect the current text and start a new request.
-Review incomplete   Check |:LLMFEReport| and Alt-Right. Keep or undo edits.
+Review incomplete   Check |:LLMFEReport| or press Right in the diff.
 No changes (∅)      Read the response in |:LLMFEHistory|.
 
 Native text edits appear in modified buffers. Review pending edits before

@@ -73,11 +73,11 @@ for name, prefix in pairs({ gap = '', repeated = 'remove\n' }) do
   equal(text(), original)
   vim.cmd('LLMFE')
   phase('review')
-  key('<M-Up>')
+  key('<Up>')
   assert(llmfe.status().stale)
   key('<BS>')
   equal(text(), original)
-  key('<M-Down><CR>')
+  key('<Down><CR>')
   phase('idle')
   local partial = prefix .. 'remove\nkeep\nLAST'
   equal(text(), partial)
@@ -139,7 +139,7 @@ print('ok - restoring reviewed text preserves unsaved file options')
 -- Cancelling the middle proposal must not resurrect it when reopening the
 -- later decision. The retained decisions still have their original extmarks.
 open('cancel', 'a\nx\nb\ny\nc', 'A\nx\nB\ny\nC')
-key('<M-Up><CR><BS>')
+key('<Up><CR><BS>')
 phase('review')
 equal(llmfe.status().index, 2)
 vim.cmd('LLMFE!')

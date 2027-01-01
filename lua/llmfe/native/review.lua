@@ -8,9 +8,6 @@ function M.track(edit)
   local workspace, plan, order = edit.workspace, edit.plan, edit.order
   local state, root, inspection = plan.native, plan.root, edit.inspection
   state.hunks = edit.hunks
-  for _, target in pairs(state.files) do
-    require('llmfe.native.keys').attach(workspace, target.buf)
-  end
   if workspace.rollback_orders[root] and workspace.rollback_orders[root] > order then return end
   workspace.rollback_orders[root] = order
   workspace.rollbacks[root] = function()

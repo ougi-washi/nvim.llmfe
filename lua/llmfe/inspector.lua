@@ -155,9 +155,10 @@ local function render(panel, refresh)
   local total = offset + #lines
   local height = math.max(1, math.min(vim.o.lines - 4, math.floor(vim.o.lines * 0.7), total))
   local title = history and ' Output ' or ' Changes '
-  local footer = history and ' Tab changes   Esc ' or ' ↵ jump   Tab output   Esc '
+  local footer = history and ' ← list   Esc ' or ' ↵ jump   → output   Esc '
   if not history and panel.disk then
-    footer = panel.rows[1].operation and ' ↵ confirm   ⌫ ✗   Esc ' or ' ↵ jump / confirm   ⌫ ✗   Esc '
+    local action = panel.rows[1].operation and ' ↵ confirm' or ' ↵ jump / confirm'
+    footer = action .. '   ⌫ ✗' .. (width >= 40 and '   → output' or '') .. '   Esc '
   end
   local owner = history and owner_for(panel)
   local action = output_action(owner)
@@ -293,14 +294,31 @@ function M.open(workspace, kind, owner, opts)
     end, { buf = buf, nowait = true, silent = true })
   end
   local function close() M.close(workspace, true) end
+  local function switch(kind)
+    if kind == panel.kind then return end
+    -- A live request or retry stays pinned. Otherwise, show evidence for
+    -- the row the user picked, even if they started on another edit.
+    if kind == 'history' and not panel.owner then
+      local row = panel.rows[api.nvim_win_get_cursor(panel.win)[1]]
+      local h = row and row.hunk
+      local log = h and h.evidence[h.variant].log
+      local evidence = log and h
+      if evidence ~= panel.evidence or log ~= panel.focus then
+        panel.focus, panel.evidence, panel.reading = log, evidence, nil
+      end
+    end
+    M.open(workspace, kind, panel.owner, panel.evidence)
+  end
   bind('q', close)
   vim.keymap.set('n', 'G', function()
     return panel.kind == 'history' and vim.v.count == 0 and 'G$' or 'G'
   end, { buf = buf, expr = true, silent = true })
   bind('<Esc>', close)
-  bind('<Tab>', function() M.open(workspace, panel.kind == 'history' and 'changes' or 'history', panel.owner, panel.evidence) end)
-  bind('<M-Left>', function() M.open(workspace, 'changes', panel.owner) end)
-  bind('<M-Right>', function() M.open(workspace, 'history', panel.owner, panel.evidence) end)
+  bind('<Tab>', function() switch(panel.kind == 'history' and 'changes' or 'history') end)
+  bind('<Left>', function() switch('changes') end)
+  bind('<Right>', function() switch('history') end)
+  vim.keymap.set('n', '<Up>', 'gk', { buf = buf, nowait = true, silent = true })
+  vim.keymap.set('n', '<Down>', 'gj', { buf = buf, nowait = true, silent = true })
   bind('<BS>', function()
     if panel.kind ~= 'changes' then return end
     local row = panel.rows[api.nvim_win_get_cursor(panel.win)[1]]

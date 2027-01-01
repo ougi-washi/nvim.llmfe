@@ -6,7 +6,7 @@ and `/usr/bin/{bwrap,prlimit,python3}`.
 
 | Command | What it runs |
 |---|---|
-| `make demo` | Interactive review with offline sample edits. Try Enter, Backspace and Alt-Left. |
+| `make demo` | Interactive review with offline sample edits. Try ↑ / ↓ to navigate and ← for Changes. |
 | `make test` | Headless regression suites |
 | `make isolated` | Required sandbox tests. Fails if isolation is unavailable. |
 | `make bench` | Offline retrieval, workspace, streaming and navigation benchmarks |

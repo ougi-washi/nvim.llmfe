@@ -104,6 +104,12 @@ function M:display(issue)
   local hint = issue or not native and transaction.hint(self)
   local applied = h.decision == 'accepted' and h.committed == h.variant
   if native then applied = not stale and h.visible == h.variant end
+  -- Both entry points share a panel. Opening Changes first must keep
+  -- the same request and version available when switching to Output.
+  local function inspect(kind)
+    require('llmfe.inspector').open(self.workspace, kind, self:output() and self or nil,
+      native and { hunk = h } or nil)
+  end
   self.view:show({
     win = api.nvim_get_current_win(),
     buf = buf,
@@ -137,11 +143,8 @@ function M:display(issue)
     issue = hint and '! ' .. hint or nil,
     actions = {
       move = function(delta) self:move(delta) end,
-      changes = function() self.workspace:inspect('changes') end,
-      history = function()
-        require('llmfe.inspector').open(self.workspace, 'history', self:output() and self or nil,
-          native and { hunk = h } or nil)
-      end,
+      changes = function() inspect('changes') end,
+      history = function() inspect('history') end,
       accept = function() self:decide(true) end,
       reject = function() self:decide(false) end,
       cycle = function()

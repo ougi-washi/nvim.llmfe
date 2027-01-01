@@ -63,7 +63,7 @@ deletions, permission changes and binaries separately under **Disk**.
 
 Native tasks get a fresh read-only reviewer alongside local checks. Confirmed
 defects go back to the agent. A failed request with no edits skips review.
-Use `:LLMFEReport` for findings and gaps, or Alt-Right for evidence.
+Use `:LLMFEReport` for findings and gaps. Press → in the diff for evidence.
 
 | Option | Usage |
 |---|---|

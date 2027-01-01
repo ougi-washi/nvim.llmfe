@@ -54,7 +54,7 @@ local status = llmfe.status()
 assert(status.phase == 'review' and status.total == 3 and not status.error, vim.inspect(status))
 assert(llmfe.report().reviews.independent == 'reviewed')
 assert(not vim.uv.fs_stat(T.root .. '/folder'))
-T.feed('<M-Left>')
+T.feed('<Left>')
 assert(
   T.contents():find('● + folder/new.txt', 1, true) and T.contents():find('lower case → capital', 1, true),
   T.contents()
@@ -63,9 +63,14 @@ assert(not T.contents():find('accepted'))
 api.nvim_win_set_cursor(0, { 2, 0 })
 T.feed('<CR>')
 assert(api.nvim_get_current_buf() == main and fn.line('.') == 2)
-T.feed('<Esc><M-Down>')
+T.feed('<Esc><Down>')
+assert(llmfe.status().phase == 'paused' and api.nvim_get_current_buf() == main and fn.line('.') == 3)
+T.feed('<Up>,a<Down>')
 assert(api.nvim_get_current_buf() == other)
-T.feed('<Esc><M-Up>')
+T.feed('<Esc>')
+assert(llmfe.status().phase == 'paused' and fn.maparg('<Up>', 'n') == '')
+vim.cmd('LLMFE')
+T.feed('<Up>')
 assert(api.nvim_get_current_buf() == main)
 local marks = vim.inspect(api.nvim_buf_get_extmarks(main, -1, 0, -1, { details = true }))
 assert(marks:find('lower case → capital', 1, true) and not marks:find('✓ verified', 1, true), marks)
@@ -75,7 +80,14 @@ T.feed('<BS>')
 assert(T.contents(other) == 'unchanged' and not vim.bo[other].modified)
 T.feed('<CR>')
 assert(llmfe.status().phase == 'idle')
-T.feed('<M-Left>')
+for _, buf in ipairs({ main, other, T.buffer('folder/new.txt') }) do
+  api.nvim_buf_call(buf, function()
+    for _, key in ipairs({ '<Left>', '<Right>', '<Up>', '<Down>' }) do
+      assert(fn.maparg(key, 'n') == '', 'review shortcut leaked ' .. key)
+    end
+  end)
+end
+vim.cmd('LLMFEChanges')
 assert(
   T.contents():find('✓ main.txt', 1, true) and T.contents():find('✗ + other.txt', 1, true),
   T.contents()

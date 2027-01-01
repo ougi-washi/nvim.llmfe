@@ -477,11 +477,11 @@ local function controls(self)
   bind(self, '<BS>', o.actions.reject)
   bind(self, '<Esc>', o.actions.pause)
   if o.actions.move and o.total > 1 then
-    bind(self, '<M-Up>', function() o.actions.move(-1) end)
-    bind(self, '<M-Down>', function() o.actions.move(1) end)
+    bind(self, '<Up>', function() o.actions.move(-1) end)
+    bind(self, '<Down>', function() o.actions.move(1) end)
   end
-  if o.actions.changes then bind(self, '<M-Left>', o.actions.changes) end
-  if o.actions.history then bind(self, '<M-Right>', o.actions.history) end
+  if o.actions.changes then bind(self, '<Left>', o.actions.changes) end
+  if o.actions.history then bind(self, '<Right>', o.actions.history) end
   if o.variants > 1 and not o.stale then bind(self, '<Tab>', o.actions.cycle) end
   if self.pages > 1 then
     local function move(delta)

@@ -398,7 +398,6 @@ function Workspace:close()
     if edit ~= front then edit:reset() end
   end
   front:reset()
-  require('llmfe.native.keys').clear(self)
   for _, edit in ipairs(self.edits) do edit.session:stop() end
   require('llmfe.project').forget()
   require('llmfe.verify').forget()
