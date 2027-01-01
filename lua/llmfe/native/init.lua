@@ -9,6 +9,7 @@ local checks = require('llmfe.native.checks')
 local evidence = require('llmfe.native.evidence')
 local prompts = require('llmfe.native.prompts')
 local questions = require('llmfe.native.questions')
+local isolate = require('llmfe.native_isolate')
 local report = require('llmfe.report')
 local M, Run = {}, {}
 Run.__index = Run
@@ -85,19 +86,22 @@ function Run:finish(err)
   if self.cancelled then return end
   local edit, r = self.edit, self.report
   local foreground = edit.phase == 'review' or edit.phase == 'generating' and not edit:background()
-  local reason = err and failure_code(err)
+  -- A failed scan, repeated revision or incomplete review must not mask
+  -- the error that ended the editing turn.
+  local cause = self.edit_error or err
+  local reason = cause and failure_code(cause)
   if err then self:log('! ', tostring(err)) end
-  if not err and r.reviews.independent ~= 'reviewed' then reason = 'review' end
+  if not reason and r.reviews.independent ~= 'reviewed' then reason = 'review' end
   if self.problems and #self.problems > 0 then reason = reason or 'buffer' end
   if not reason and r.verification.required_failed then reason = 'verification' end
   r.stage, r.error = 'finished', reason
-  r.status = reason and 'partial' or report.status(r)
   local native = edit.plan.native
+  local operations = #native.operations
+  r.status = reason and (edit.hunks or operations > 0) and 'partial' or report.status(r, reason)
   native.hunks = edit.hunks
   edit.workspace.inspections[edit.plan.root] = r
   edit:report(edit.plan.root, self.refs)
   self:detach(false)
-  local operations = #native.operations
   self.activity:finish(
     reason and '! ' .. reason or edit.hunks and 'review' or operations > 0 and 'disk' or '∅'
   )
@@ -105,15 +109,24 @@ function Run:finish(err)
   if not edit.hunks then
     if operations > 0 then
       local workspace, order = edit.workspace, edit.order
-      edit:reset()
+      if reason then
+        edit:result(reason, self.activity.log)
+      else
+        edit:reset()
+      end
       if foreground then
         require('llmfe.inspector').open(workspace, 'changes', nil, { pending_disk = order })
       end
       return
     end
-    return edit:result(reason)
+    return edit:result(reason, self.activity.log)
   end
-  if #edit.decisions == #edit.hunks then return edit:finish() end
+  if reason and self.refined and not next(self.seen) then
+    -- The previous version still owns its original evidence and decision.
+    -- Let the user inspect and retry the refinement that produced no edit.
+    self.refined.retry = { instruction = self.refinement, log = self.activity.log, report = r }
+  end
+  if not reason and #edit.decisions == #edit.hunks then return edit:finish() end
   if not foreground or edit.workspace.panel or edit.workspace.front ~= edit then
     return edit:pending(reason)
   end
@@ -124,7 +137,7 @@ function Run:adapter(readonly)
   local options = vim.tbl_extend('force', self.edit.config, {
     root = self.edit.plan.root,
     readonly = readonly,
-    wrap = function(argv) return self.ws:wrap(argv, readonly) end,
+    wrap = function(argv) return self.ws:wrap(vim.list_extend({ self.executable }, argv, 2), readonly) end,
   })
   return require('llmfe.providers.native_' .. self.provider).new(options)
 end
@@ -134,6 +147,8 @@ function Run:event(event, reviewer)
   local actor = reviewer and 'reviewer' or event.actor or self.provider
   if event.kind == 'checkpoint' then
     if not reviewer then self:scan() end
+  elseif event.kind == 'warning' then
+    self:log('! ' .. actor .. '  ', event.detail)
   elseif event.kind == 'permission' or event.kind == 'question' then
     self:show(actor, event.kind, event.title)
     questions.ask(self, actor, event)
@@ -192,17 +207,24 @@ end
 
 function Run:review(changes)
   local r = self.report
+  if self.edit_error and #changes == 0 then
+    r.reviews.independent = 'skipped'
+    return self:finish()
+  end
   self.fingerprint = checks.fingerprint(changes)
-  if self.revisions[self.fingerprint] then return self:finish('cycle') end
+  if self.revisions[self.fingerprint] then
+    if self.edit_error then return self:finish() end
+    return self:finish('cycle')
+  end
   self.revisions[self.fingerprint] = true
   r.stage, r.reviews.independent, r.verification = 'reviewing', 'running', { status = 'skipped', checks = {} }
   r.findings, r.coverage.gaps = {}, {}
-  local local_defects, review_defects
+  local local_defects, review_defects, review_error
   local function reconcile()
     if self.cancelled or not local_defects or not review_defects then return end
     local defects = vim.list_extend(local_defects, review_defects)
-    if #defects == 0 or self.edit_error then
-      return checks.confirmed(self, function() self:finish(self.edit_error) end)
+    if #defects == 0 or self.edit_error or review_error then
+      return checks.confirmed(self, function() self:finish(review_error) end)
     end
     r.metrics.corrections = r.metrics.corrections + 1
     r.stage = 'correcting'
@@ -213,11 +235,12 @@ function Run:review(changes)
     if self.reviewer then self.reviewer:close() end
     self.reviewer = nil
     local ok, defects, complete = pcall(evidence.read, self, text)
-    review_defects = ok and defects or {}
+    review_defects = ok and complete and defects or {}
     if err or not ok or not complete then
+      review_error = err
       r.reviews.independent = 'incomplete'
       report.gap(r, 'independent review')
-      self:log('! ', err or 'incomplete review')
+      if not err then self:log('! ', 'incomplete review') end
     else
       r.reviews.independent = 'reviewed'
     end
@@ -327,6 +350,7 @@ function Run:edit_turn(prompt)
   self:turn(prompt, false, function(err)
     stop(self, 'stop_watch')
     self.edit_error = err
+    if err then self:log('! ' .. self.provider .. '  ', tostring(err)) end
     self:scan(true)
   end)
 end
@@ -334,6 +358,12 @@ end
 function Run:open(names)
   local plan = self.edit.plan
   self.report.stage = 'preparing'
+  -- Check before copying the project, then keep the same installation
+  -- for the whole request even if a package manager updates its symlink.
+  local command = self.edit.config.command
+  local files, problem = isolate.runtime(self.provider, command and command[1] or self.provider)
+  if not files then return self:finish(problem) end
+  self.executable = files[1]
   self:show('llmfe', 'preparing', self.location.path)
   self.stop_open = require('llmfe.native_workspace').open({
     root = plan.root,
@@ -378,8 +408,10 @@ function M.start(edit, plan, origin, focus)
   local names, err = prompts.focus(run, origin, plan, focus)
   if not names then return edit:error(err) end
   if focus then
-    run.refinement = plan.instruction
-    run.instruction = edit.plan.instruction .. '\nRefine this change. ' .. run.refinement
+    run.refinement = plan.refinement
+    run.instruction = edit.plan.instruction .. '\nRefine this change. ' .. plan.instruction
+    run.refined = focus.evidence[focus.variant]
+    run.refined.retry = nil
   else
     plan.native = { files = {}, operations = {} }
     plan.targets = {}

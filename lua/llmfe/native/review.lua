@@ -103,6 +103,7 @@ function M.refine(edit, instruction)
     targets = { { relative = t.relative } },
     exclude = plan.exclude,
     instruction = spec.instruction,
+    refinement = instruction,
     references = references,
   }, origin, h)
 end

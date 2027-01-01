@@ -91,32 +91,69 @@ function Editor:finish()
   self:flash(summary, nil, 3000)
 end
 
--- Empty responses and failures can arrive off-screen. Retain just a moving
--- result marker after releasing the investigation and its target snapshots.
-function Editor:result(err)
+local function failure_label(provider, err)
+  if err == 'codex-code-mode-host' then return 'codex  execution host unavailable' end
+  if err == 'codex-exec-server' then return 'codex  execution server unavailable' end
+  if err == 'executable' then return provider .. '  executable unavailable' end
+  if err == 'review' then return 'review incomplete' end
+  return err
+end
+
+function Editor:failed_request()
+  if self.activity then return end
+  local h = self.hunks and self.hunks[self.index]
+  return self.retry or h and h.evidence[h.variant].retry
+end
+
+function Editor:output()
+  local source = self.activity or self:failed_request()
+  return source and source.log
+end
+
+-- Keep off-screen outcomes discoverable after releasing the job and targets.
+function Editor:result(err, log)
   local origin, instruction = self.origin, self.instruction
+  local report = err and log and (self.inspection or { error = err })
+  -- Archiving pending disk operations releases the original selection text.
+  if report and origin then origin = vim.tbl_extend('force', {}, origin) end
   local live = origin and range.position(origin.span)
   local buf = origin and origin.buf or api.nvim_get_current_buf()
   local row = live and live.row or origin and origin.row or api.nvim_win_get_cursor(0)[1] - 1
+  local panel = self.workspace.panel
+  local pinned = panel and panel.owner == self and panel.serial == self.serial and panel.focus == log
   self:reset()
   if err then self.phase, self.issue = 'error', err end
   if err and origin and instruction then
-    self.retry = { origin = origin, instruction = instruction, focus = self.focus }
+    self.retry = { origin = origin, instruction = instruction, focus = self.focus, log = log }
+    -- Release the run, but keep its exact selection and its open Output
+    -- window attached to the failed request until dismissal or resubmission.
+    if log and live then origin.span = range.track(live, self.ns) end
+    if log and pinned then panel.serial = self.serial end
   end
-  self.outcome = { buf = buf, row = row, root = origin and origin.root, path = origin and origin.path }
+  local key = log and vim.fn.keytrans(vim.keycode(self.config.key_hint))
+  self.outcome = {
+    buf = buf, row = row, root = origin and origin.root, path = origin and origin.path,
+    label = log and failure_label(self.config.provider, err) or err, key = key, report = report,
+  }
   if api.nvim_buf_is_loaded(buf) then
     row = math.min(row, api.nvim_buf_line_count(buf) - 1)
     self.outcome.span = range.track({ buf = buf, row = row, col = 0, end_row = row, end_col = 0 }, self.ns)
-    local message = err and ('! ' .. err .. '   ' .. self.config.key_hint .. ' ↻') or '∅ 0'
-    self.view:status(buf, row, message, err and 'DiagnosticWarn' or 'DiagnosticInfo')
+    if err and log then
+      self.view:failure(buf, row, self.outcome.label, key)
+    else
+      local message = err and ('! ' .. err .. '   ' .. self.config.key_hint .. ' ↻') or '∅ 0'
+      self.view:status(buf, row, message, err and 'DiagnosticWarn' or 'DiagnosticInfo')
+    end
   end
   self.workspace:refresh()
 end
 
 function Editor:error(err)
   err = compact_error(err)
+  -- Native requests can fail while resolving references, before a run exists.
+  local log = self.activity and require('llmfe.native').enabled(self.config) and self.activity.log
   if self.activity then self.activity:finish('! ' .. err) end
-  if not self.hunks then return self:result(err) end
+  if not self.hunks then return self:result(err, log) end
   if self:background() then return self:pending(err) end
   return self:display(err)
 end
@@ -308,6 +345,11 @@ function Editor:resolve(instruction)
   end)
 end
 
+local function restore_failure(edit)
+  edit.origin, edit.phase = nil, 'error'
+  edit.workspace:refresh()
+end
+
 function Editor:instruct(instruction, submit, default)
   local input = require('llmfe.input')
   local prompts, root = self.workspace.prompts, self.origin.root
@@ -330,6 +372,7 @@ function Editor:instruct(instruction, submit, default)
     detach()
     local here = self.phase == 'prompt' and api.nvim_get_current_buf() == buf
     if here and answer and answer:find('%S') then return submit(self, answer) end
+    if self.retry then return restore_failure(self) end
     if not self.hunks then return self:reset() end
     if not here then return self:pending(self.issue) end
     self.phase = 'review'
@@ -341,6 +384,56 @@ function Editor:instruct(instruction, submit, default)
     detach()
     draft.cancel()
   end
+end
+
+-- A retry is only a draft. Keep the outcome until the user sends it, and
+-- never silently widen a stale Visual selection to the whole file.
+local function retry_span(origin, config)
+  if api.nvim_buf_get_name(0) ~= origin.path or scope.root(origin.buf, config) ~= origin.root then return end
+  local span = range.position(origin.span)
+  if not span then return end
+  local count = api.nvim_buf_line_count(origin.buf)
+  -- Deleting the last line can push an extmark past the last readable byte.
+  -- A cursor can follow the new last line. Selected text has to match.
+  if not origin.selected then
+    span.row = math.min(span.row, count - 1)
+    span.end_row, span.col, span.end_col = span.row + 1, 0, 0
+  elseif span.row >= count or span.end_row > count - (span.linewise and 0 or 1) then
+    return
+  elseif api.nvim_buf_get_changedtick(origin.buf) ~= origin.tick
+      and table.concat(range.read(span), '\n') ~= origin.text then
+    return
+  end
+  return span
+end
+
+function Editor:retry_prompt()
+  local retry = self:failed_request()
+  if not retry then return end
+  if self.hunks then
+    self.workspace:jump(self)
+    if self.phase == 'review' and self:failed_request() == retry then
+      self:instruct(nil, Editor.revise, retry.instruction)
+    end
+    return
+  end
+  local origin = retry.origin
+  if api.nvim_get_current_buf() ~= origin.buf then return end
+  if self.workspace.front ~= self then self.workspace.front:pause() end
+  self.workspace.front, self.origin = self, origin
+  self:instruct(nil, function(edit, answer)
+    local span = retry_span(origin, edit.config)
+    if not span then
+      restore_failure(edit)
+      return api.nvim_echo({ { '! stale selection', 'DiagnosticWarn' } }, false, {})
+    end
+    edit:reset()
+    origin.span = range.track(span, edit.ns)
+    origin.win, origin.tick = api.nvim_get_current_win(), api.nvim_buf_get_changedtick(origin.buf)
+    origin.row, origin.col = span.row, span.col
+    edit.origin = origin
+    edit:submit(answer)
+  end, retry.instruction)
 end
 
 function Editor:revise(instruction)
@@ -397,7 +490,9 @@ function Editor:invoke(instruction, explicit)
     return self:display(self.issue)
   end
   if self.phase == 'review' then
-    if self.run then return require('llmfe.inspector').open(self.workspace, 'history', self) end
+    if self.run or not instruction and self:failed_request() then
+      return require('llmfe.inspector').open(self.workspace, 'history', self)
+    end
     if self.stale and not self.plan.native and self.hunks[self.index].decision == 'accepted' then return self:display('stale') end
     return self:instruct(instruction, Editor.revise)
   end

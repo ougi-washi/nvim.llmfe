@@ -69,9 +69,39 @@ local function environment(cmd, provider)
   vim.list_extend(cmd, { '--unsetenv', 'NVIM', '--setenv', 'TMPDIR', '/tmp' })
 end
 
+local function system_program(path)
+  return within(path, '/usr') or within(path, '/bin') or within(path, '/sbin')
+end
+
+-- A bind at the launcher symlink changes what the process sees as its
+-- executable. Codex resolves its native helpers relative to that location.
+function M.runtime(provider, entry)
+  local launcher = vim.fn.exepath(entry)
+  local program = launcher ~= '' and uv.fs_realpath(launcher)
+  if not program then return nil, 'executable' end
+  local files = { program }
+  if provider == 'codex' and not system_program(program) then
+    local bin = vim.fs.dirname(program)
+    local standalone = bin:find('/packages/standalone/', 1, true)
+    for _, name in ipairs({ 'codex-code-mode-host', 'codex-exec-server' }) do
+      local path = bin .. '/' .. name
+      -- Older distributions and custom launchers can lack these tools.
+      -- Never substitute a different installation's helper from PATH.
+      if standalone or uv.fs_lstat(path) then
+        local real = uv.fs_realpath(path)
+        if not real or not within(real, bin) or vim.fn.executable(path) ~= 1 then return nil, name end
+        files[#files + 1] = path
+      end
+    end
+  end
+  return files
+end
+
 function M.command(ws, argv, readonly)
   local home, root = vim.env.HOME, ws.root
   if not M.valid_root(root) then return nil, 'workspace root' end
+  local files, err = M.runtime(ws.provider, argv[1])
+  if not files then return nil, err end
   local cmd = {
     '/usr/bin/bwrap',
     '--unshare-all',
@@ -146,15 +176,10 @@ function M.command(ws, argv, readonly)
       if not mount(data .. '/' .. name, false, parent) then return nil, 'Codex settings' end
     end
   end
-  local program = vim.fn.exepath(argv[1])
-  if
-    program ~= ''
-    and not within(program, '/usr')
-    and not within(program, '/bin')
-    and not within(program, '/sbin')
-    and not mount(program)
-  then
-    return nil, 'provider executable'
+  for _, path in ipairs(files) do
+    if not system_program(path) then
+      if not mount(path, false, vim.fs.dirname(path)) then return nil, 'executable' end
+    end
   end
   vim.list_extend(cmd, { readonly and '--ro-bind' or '--bind', ws.path, root })
   if readonly then
@@ -166,8 +191,8 @@ function M.command(ws, argv, readonly)
       vim.list_extend(cmd, { '--ro-bind', path, root .. '/' .. name })
     end
   end
-  vim.list_extend(cmd, { '--chdir', root, '--remount-ro', '/', '--' })
-  return vim.list_extend(cmd, argv)
+  vim.list_extend(cmd, { '--chdir', root, '--remount-ro', '/', '--', files[1] })
+  return vim.list_extend(cmd, argv, 2)
 end
 
 return M

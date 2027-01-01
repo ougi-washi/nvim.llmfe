@@ -65,7 +65,8 @@ function T.open(name, lines)
 end
 
 function T.setup(options)
-  llmfe.setup(vim.tbl_extend('force', { root = T.root, memory = { persist = false } }, options or {}))
+  local config = { root = T.root, command = { '/usr/bin/true' }, memory = { persist = false } }
+  llmfe.setup(vim.tbl_extend('force', config, options or {}))
 end
 
 function T.wait(test, description)

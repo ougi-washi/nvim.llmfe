@@ -15,7 +15,36 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from rpc_native import REPO, responses_api
 
 
-def call(index, name, args):
+def standalone(home, binary):
+    """Recreate the standalone install, including the launcher and release symlinks."""
+    release = home / ".codex/packages/standalone"
+    tools = release / "releases/fixture/bin"
+    tools.mkdir(parents=True)
+    sibling = Path(binary).resolve().parent
+    for name in ("codex", "codex-code-mode-host", "codex-exec-server"):
+        if not (sibling / name).is_file():
+            raise SystemExit(f"Missing {sibling / name}. Set LLMFE_CODEX_BIN to a standalone Codex build.")
+        shutil.copy2(sibling / name, tools / name)
+    (release / "current").symlink_to("releases/fixture")
+    entry = home / ".local/bin/codex"
+    entry.parent.mkdir(parents=True)
+    entry.symlink_to(release / "current/bin/codex")
+    return str(entry), tools / "codex-code-mode-host"
+
+
+def output(item):
+    value = item.get("output", "")
+    if isinstance(value, list):
+        return "".join(part.get("text", "") for part in value)
+    return value
+
+
+def call(index, name, args, code_mode):
+    if code_mode and name in ("exec_command", "apply_patch"):
+        js = f"await tools.{name}({json.dumps(args)})"
+        if name == "exec_command":
+            js = f"({js}).output"
+        name, args = "exec", f"text({js})"
     item = {
         "id": f"fc_{index}",
         "type": "function_call",
@@ -26,7 +55,9 @@ def call(index, name, args):
     }
     if name in ("spawn_agent", "wait_agent"):
         item["namespace"] = "collaboration"
-    if name == "apply_patch":
+    if name == "exec":
+        item["namespace"] = "functions"
+    if name in ("apply_patch", "exec"):
         item.update(type="custom_tool_call", input=args)
         del item["arguments"]
     response = {
@@ -60,43 +91,51 @@ class Local(BaseHTTPRequestHandler):
         last = payload["input"][-1]
         current = json.dumps(last) if last["type"] == "message" else ""
         patch = re.search(r"/tmp/llmfe-native-\w+\.patch", current)
+        result = output(last)
+
+        def tool(name, args):
+            return call(index, name, args, self.server.code_mode)
+
         if index == 1:
-            body = call(index, "exec_command", {
+            body = tool("exec_command", {
                 "cmd": "cat example.txt", "sandbox_permissions": "require_escalated",
                 "justification": "Allow reading the fixture file?",
             })
         elif index == 2:
-            body = call(index, "apply_patch", (
+            body = tool("apply_patch", (
                 "*** Begin Patch\n*** Update File: example.txt\n@@\n-fixture-text\n+changed\n*** End Patch\n"
             ))
         elif index == 3:
-            body = call(index, "spawn_agent", {"message": "Inspect the result", "task_name": "peer"})
+            body = tool("spawn_agent", {"message": "Inspect the result", "task_name": "peer"})
         elif last.get("call_id") == "call_3":
-            body = call(index, "wait_agent", {"timeout_ms": 10000})
+            body = tool("wait_agent", {"timeout_ms": 10000})
         elif last["type"] == "agent_message" and "Inspect the result" in json.dumps(last):
-            body = call(index, "exec_command", {"cmd": "cat example.txt"})
-        elif last.get("type") == "function_call_output" and last.get("output", "").endswith("changed\n"):
+            body = tool("exec_command", {"cmd": "cat example.txt"})
+        elif result.splitlines()[-1:] == ["changed"]:
+            self.server.peer_read = True
             body = responses_api(index, "Peer")
         elif patch and "Bump live value" in current:
-            body = call(index, "exec_command", {"cmd": "cat " + patch[0]})
+            body = tool("exec_command", {"cmd": "cat " + patch[0]})
         elif "Bump live value" in current:
-            body = call(index, "apply_patch", (
+            body = tool("apply_patch", (
                 "*** Begin Patch\n*** Update File: live.lua\n@@\n-return 42\n+return 43\n*** End Patch\n"
             ))
-        elif "diff --git a/live.lua" in last.get("output", ""):
-            self.server.live_review = "-return 42" in last["output"] and "+return 43" in last["output"]
+        elif "diff --git a/live.lua" in result:
+            self.server.live_review = "-return 42" in result and "+return 43" in result
             body = responses_api(index, "WHY live.lua:1 | stale result → increment | live.lua:1\nPASS")
         elif patch and "Test review" in current:
-            body = call(index, "exec_command", {"cmd": "cat " + patch[0] + "; printf blocked > example.txt"})
-        elif "diff --git a/example.txt" in last.get("output", ""):
-            self.server.patch_verified = "+changed" in last["output"]
+            body = tool("exec_command", {
+                "cmd": "cat " + patch[0] + "; printf blocked > example.txt || echo write-denied"
+            })
+        elif "diff --git a/example.txt" in result:
+            self.server.patch_verified = "+changed" in result and "write-denied" in result
             body = responses_api(index, "Ready")
         elif "Delegate without waiting" in current:
-            body = call(index, "spawn_agent", {"message": "Late file write", "task_name": "late"})
+            body = tool("spawn_agent", {"message": "Late file write", "task_name": "late"})
         elif last["type"] == "agent_message" and "Late file write" in json.dumps(last):
-            body = call(index, "exec_command", {"cmd": "sleep 0.3 && printf delegated > late.txt"})
+            body = tool("exec_command", {"cmd": "sleep 0.3 && printf delegated > late.txt"})
         elif "Long job" in current:
-            body = call(index, "exec_command", {
+            body = tool("exec_command", {
                 "cmd": "printf running > started.txt && sleep 60", "yield_time_ms": 30000
             })
         else:
@@ -108,7 +147,7 @@ class Local(BaseHTTPRequestHandler):
         self.wfile.write(body.encode())
 
 
-def test():
+def test(code_mode=False):
     binary = shutil.which(os.getenv("LLMFE_CODEX_BIN", "codex"))
     if not binary:
         raise SystemExit("missing codex")
@@ -119,6 +158,8 @@ def test():
         home, root = Path(base, "home"), Path(base, "project")
         codex = home / ".codex"
         codex.mkdir(parents=True)
+        if code_mode:
+            binary, fixture_host = standalone(home, binary)
         root.mkdir()
         (root / "example.txt").write_text("fixture-text\n")
         (root / "live.lua").write_text("return 41\n")
@@ -141,12 +182,15 @@ def test():
             'model_provider = "fixture"\nmodel = "gpt-6.3-astra"\n'
             'model_reasoning_effort = "low"\nsandbox_mode = "workspace-write"\n'
             'approval_policy = "on-request"\n'
+            f'[features]\ncode_mode = {json.dumps(code_mode)}\ncode_mode_only = {json.dumps(code_mode)}\n'
             f'[projects."{root}"]\ntrust_level = "trusted"\n'
             '[model_providers.fixture]\nname = "fixture"\n'
             f'base_url = "http://127.0.0.1:{server.server_port}/v1"\n'
             'env_key = "OPENAI_API_KEY"\nwire_api = "responses"\nsupports_websockets = false\n'
         )
         server.calls = []
+        server.code_mode = code_mode
+        server.peer_read = False
         server.patch_verified = False
         server.live_review = False
         cmd = [
@@ -157,6 +201,16 @@ def test():
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
             subprocess.run(cmd, env=env, cwd=root, timeout=50, check=True)
+            if code_mode:
+                calls = len(server.calls)
+                fixture_host.unlink()
+                subprocess.run(cmd, env=dict(env, MISSING_CODE_MODE_HOST="1"), cwd=root, timeout=15, check=True)
+                assert len(server.calls) == calls, "Codex started a turn with a missing Code Mode host"
+                # Outside the known package layout only app-server can say
+                # whether this version requires Code Mode. Exercise its warning.
+                unpacked = fixture_host.parent.rename(home / "unpacked")
+                env["PROVIDER"] = str(unpacked / "codex")
+                subprocess.run(cmd, env=dict(env, MISSING_CODE_MODE_HOST="1"), cwd=root, timeout=15, check=True)
         finally:
             server.shutdown()
         assert server.patch_verified, "missing reviewer diff"
@@ -165,13 +219,18 @@ def test():
         assert (root / "example.txt").read_text() == "fixture-text\n"
         assert not (root / "started.txt").exists()
         assert not (root / "late.txt").exists()
-        assert "fixture-text" in server.calls[1]["input"][-1]["output"]
+        first_read = server.calls[1]["input"][-1]
+        if code_mode:
+            assert first_read["type"] == "custom_tool_call_output"
+        assert "fixture-text" in output(first_read)
         assert not server.calls[0].get("text", {}).get("format")
         assert server.calls[0]["reasoning"]["effort"] == "low"
-        assert any("changed" in x.get("output", "") for p in server.calls for x in p["input"])
+        assert server.peer_read, "subagent did not read the changed file"
         assert any(p["reasoning"]["effort"] == "high" for p in server.calls)
-        print("✓ native Codex approval, tools, delegated read, resume, concurrent cancellation, :LLMFE review")
+        mode = "standalone Code Mode + missing host" if code_mode else "direct tools"
+        print(f"✓ native Codex {mode}, approval, delegated read, resume, concurrent cancellation, :LLMFE review")
 
 
 if __name__ == "__main__":
     test()
+    test(code_mode=True)

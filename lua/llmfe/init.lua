@@ -133,8 +133,8 @@ function M.report()
   local edit = editor:current()
   local h = edit.phase == 'review' and edit.hunks and edit.hunks[edit.index]
   local live = edit.origin and edit.origin.root == root
-  local variant = h and h.evidence[h.variant].report
-  local result = vim.deepcopy(live and (variant or edit.inspection) or editor.inspections[root] or {})
+  local failed = edit.outcome and edit.outcome.root == root and edit.outcome.report
+  local result = vim.deepcopy(live and edit:report_for(h) or failed or editor.inspections[root] or {})
   -- Tab previews a version without changing the live buffer. Checks of
   -- the visible text cannot certify the version being compared.
   if live and h and edit.plan.native and (h.visible ~= h.variant or edit.stale) and result.verification then

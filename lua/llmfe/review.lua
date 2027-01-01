@@ -62,6 +62,14 @@ function M:wait_at_cursor()
   self.workspace:started(self)
 end
 
+-- A failed refinement belongs to the version it tried to replace. Tab
+-- and the public report must agree about which request is on screen.
+function M:report_for(h)
+  if not h then return self.inspection end
+  local evidence = h.evidence[h.variant]
+  return evidence.retry and evidence.retry.report or evidence.report or self.inspection
+end
+
 function M:display(issue)
   local serial = self.serial
   self.phase, self.locator = 'switching', nil
@@ -71,6 +79,9 @@ function M:display(issue)
   local native = self.plan.native and require('llmfe.native.buffers')
   local buf, reason
   if native then
+    -- Navigation and reopened changes still belong to the failed request.
+    local report = self:report_for(h)
+    if report then issue = issue or report.error or report.review_error end
     local at, why = native.current(self.plan, h)
     if not at then return self:pending(why) end
     buf = at.buf
@@ -128,7 +139,7 @@ function M:display(issue)
       move = function(delta) self:move(delta) end,
       changes = function() self.workspace:inspect('changes') end,
       history = function()
-        require('llmfe.inspector').open(self.workspace, 'history', self.run and self or nil,
+        require('llmfe.inspector').open(self.workspace, 'history', self:output() and self or nil,
           native and { hunk = h } or nil)
       end,
       accept = function() self:decide(true) end,
@@ -156,7 +167,7 @@ function M:advance()
     local index = (self.index - 1 + step) % #self.hunks + 1
     if not self.hunks[index].decision then
       self.index = index
-      return self:display(self.plan.native and self.issue or nil)
+      return self:display()
     end
   end
   if self.run then

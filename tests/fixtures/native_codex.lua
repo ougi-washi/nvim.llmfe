@@ -43,6 +43,16 @@ local function seen(events, action, actor, path)
 end
 
 local edit = adapter(false)
+if vim.env.MISSING_CODE_MODE_HOST then
+  local outcome
+  edit:run({ prompt = 'Inspect' }, function() end, function(err) outcome = err or 'done' end)
+  assert(vim.wait(5000, function() return outcome end))
+  assert(outcome == 'codex-code-mode-host', outcome)
+  edit:close()
+  ws:close()
+  assert(vim.wait(5000, function() return not vim.uv.fs_stat(ws.private) end))
+  return
+end
 local id, events = run(edit, 'Inspect')
 assert(vim.iter(events):any(function(e) return e.kind == 'permission' end))
 assert(seen(events, 'reading', nil, 'example.txt'))

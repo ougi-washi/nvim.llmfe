@@ -195,12 +195,23 @@ local quick = start(editing, 'quick child', 'main')
 proc:reply('turn/start', { turn = { id = 'parent2' } })
 event('thread/started', { thread = { id = 'child2', parentThreadId = 'main' } })
 event('turn/started', { threadId = 'child2', turn = { id = 'delegate2' } })
+event('warning', { threadId = 'child2', turnId = 'delegate2', message = 'Tool unavailable' })
+local warning = quick.events[#quick.events]
+assert(warning.kind == 'warning' and warning.actor == 'agent' and warning.detail == 'Tool unavailable')
 event('turn/completed', { threadId = 'child2', turn = { id = 'delegate2', status = 'completed' } })
+local completed = #quick.events
+proc:notify('warning', { threadId = 'child2', message = 'late child warning' })
+assert(#quick.events == completed)
 local old_start = { type = 'subAgentActivity', id = 'a2', agentThreadId = 'child2', kind = 'started' }
 event('turn/completed', { turn = { id = 'parent2', status = 'completed', items = { old_start, final } } })
 expect(quick)
 local follow = start(editing, 'follow', 'main')
 proc:reply('turn/start', { turn = { id = 'next' } })
+local unavailable = 'Code Mode is unavailable because failed to spawn code-mode host '
+  .. '/private/codex-code-mode-host: host executable was not found. Code mode will fail closed; '
+  .. 'enable `features.code_mode_host` and install `codex-code-mode-host`.'
+event('warning', { turnId = 'parent2', message = unavailable })
+assert(not follow.answer and #follow.events == 0)
 first.cancel()
 expect(start(editing, 'busy'), 'busy')
 follow.cancel()
@@ -250,6 +261,36 @@ local c = initialize(4)
 c:reply('thread/start', { thread = { id = 'other' }, cwd = root .. '/other' })
 expect(wrong, 'workspace')
 assert(c.stopped and c:empty())
+
+-- A fail-closed warning can arrive before turn/started, with no turn ID.
+local blocked = start(recovery, 'missing host')
+local d = initialize(5)
+d:notify('warning', { threadId = 'fresh', message = unavailable })
+d:reply('thread/start', { thread = { id = 'current' }, cwd = root })
+assert(not blocked.answer and #blocked.events == 0)
+d:notify('warning', { threadId = 'current', message = 'Under-development features enabled: code_mode.' })
+assert(not blocked.answer and #blocked.events == 1)
+assert(blocked.events[1].kind == 'warning' and blocked.events[1].detail:find('code_mode', 1, true))
+for i, message in ipairs({ 'Tool unavailable\n/private/args', 'password=' .. string.rep('a', 16) }) do
+  d:notify('warning', { threadId = 'current', message = message })
+  assert(blocked.events[i + 1].detail == '[redacted]')
+  assert(not vim.inspect(blocked.events):find(message, 1, true))
+end
+d:notify('warning', { threadId = 'current', message = unavailable })
+assert(blocked.error == 'codex-code-mode-host' and d.stopped, vim.inspect(blocked))
+assert(not vim.inspect(blocked.events):find('/private/', 1, true))
+d:notify('turn/completed', { threadId = 'current', turn = { id = 'late', status = 'completed' } })
+expect(blocked, 'codex-code-mode-host')
+
+-- A warning may even precede the thread/start response. Match the
+-- thread first and avoid sending a turn to a broken runtime.
+local startup = start(recovery, 'startup')
+local e = initialize(6)
+e:notify('warning', { threadId = 'startup', message = unavailable })
+assert(not startup.answer)
+e:reply('thread/start', { thread = { id = 'startup' }, cwd = root })
+expect(startup, 'codex-code-mode-host')
+assert(e.stopped and e:empty() and #startup.events == 0)
 recovery:close()
 process.spawn = saved
 

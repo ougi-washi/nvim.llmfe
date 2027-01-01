@@ -63,7 +63,9 @@ Requires Neovim 0.12+, Linux user namespaces, `/usr/bin/bwrap` and a configured
 [Codex app-server](https://learn.chatgpt.com/docs/app-server) or
 [OpenCode v2](https://opencode.ai/docs/build/api) CLI. Use a project directory
 outside system paths and below your home directory or in another workspace.
-Isolation failure stops the request. `:LLMFEHistory` shows the cause.
+LLMFE resolves launcher symlinks before starting either agent. Standalone
+Codex needs `codex-code-mode-host` and `codex-exec-server` alongside its
+installed executable. A missing helper or unavailable sandbox stops the request.
 
 1. Press `<leader>a` (shown as `,a`) in a file or selection. Enter your request.
    LLMFE sends the task, focus, explicit targets, read-only references and
@@ -82,7 +84,9 @@ Isolation failure stops the request. `:LLMFEHistory` shows the cause.
 5. A fresh read-only reviewer inspects the task and actual diff while local
    checks run. Confirmed defects go back to the editing session. Changed revisions
    get a new review until completion, cancellation, failure or a repeated revision.
-   Missing explanations leave the diff available. `! review` marks incomplete review.
+   Missing explanations leave the diff available. A failed turn with no changes
+   skips review. If a tool already changed files, those edits stay reviewable
+   and the original error stays in Output.
 
 ```text
 ⠹ codex     reading    src/cache.lua                   2s   ,a output
@@ -151,6 +155,8 @@ Use Alt-→ for the public transcript, focused diff and cited source line.
 | `Esc` in prompt | Close without sending · keep draft in history and preserve any review |
 | `Enter` in prompt | Submit · confirm inferred scope for isolated providers |
 | `,a` or `g` on the blue running line | Open live output for this request |
+| `,a` on a native failure | Open this request, its public output and the failure |
+| `Enter` in failed Output | Restore the original prompt and focus · edit it before sending |
 | `g` or `G` in Output | Jump to the latest line and follow new output |
 | `Enter` in focused Output | Jump to the waiting diff or scope request without approving it |
 | `,a` / `Esc` in Output | Return to the source |
@@ -228,7 +234,9 @@ The project transcript remains readable after restart.
 | `+ path  code` / `− path  code` | Latest streamed addition / removal · `3s` is elapsed time |
 | `◆ 3` · green tint | Waiting changes · `LlmfeReady` · origin and destination |
 | `∅ 0` | No changes · until next request |
-| `! provider` | Retry at the marked line with `,a` · dismiss with `:LLMFE!` |
+| `! codex  execution host unavailable` | `,a` for the missing helper · Enter to prepare a retry · Esc keeps the marker |
+| `! review incomplete` | The reviewer could not finish · `,a` for details if there are no edits |
+| `! provider` | Isolated providers retry at the marked line with `,a` · dismiss with `:LLMFE!` |
 | `✓ 3   ✗ 1` | Review totals · reopen with `:LLMFEChanges` |
 
 The inline row follows public commentary, lookups and the code being edited.
@@ -237,6 +245,11 @@ Press `,a` on that row to see the instruction, replies and proposed changes.
 The panel stays on that request when other jobs finish. `:LLMFE!` inside it
 cancels that request. `:LLMFEHistory` shows the whole project instead.
 If a waiting change shares the running line, use `:LLMFE` to open the oldest review.
+For a failed native request, Esc closes Output or the retry prompt without
+clearing the error. `:LLMFE!` dismisses it. If selected text changed, make a
+fresh selection before retrying. A failed refinement keeps the previous
+decision. On that version, `,a` opens the failure and Enter restores the
+refinement prompt. Tab still shows each version's own evidence.
 
 Use `,a` for immediate access. Lowercase `g` waits for Neovim's `timeoutlen`
 so `gg`, `gd` and other longer commands still work. Existing `g` mappings take
@@ -573,7 +586,10 @@ The offline native benchmark measures workspace preparation, initial request
 size and latency, first visible edit, streaming and navigation with redraw.
 It asserts a constant initial instruction across source sizes and a navigation
 p95 below 16 ms. The native integration fixtures invoke installed CLIs using
-temporary homes and scripted loopback model responses.
+temporary homes and scripted loopback model responses. The Codex fixture
+tests direct tools and Code Mode through a standalone launcher symlink.
+Set `LLMFE_CODEX_BIN` to a complete standalone installation's executable
+if it is outside your PATH.
 
 ```sh
 make test                                        # headless · Linux · Bubblewrap · Python 3 · Git · rg

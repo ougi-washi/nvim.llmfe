@@ -32,6 +32,15 @@ local function stop_progress(self)
   end
 end
 
+local function line_width(buf, row, width)
+  local bytes = api.nvim_buf_get_offset(buf, row + 1) - api.nvim_buf_get_offset(buf, row)
+  return bytes > width * 4 and width or fn.strdisplaywidth(api.nvim_buf_get_lines(buf, row, row + 1, true)[1])
+end
+
+local function at_bottom(win, row)
+  return win ~= -1 and row > 0 and fn.line('w$', win) == row + 1
+end
+
 -- Preserve source visibility. When the end of the code is off-screen,
 -- put output in one virtual row next to it instead of hiding the stream.
 local function progress_layout(self, item, row)
@@ -43,8 +52,7 @@ local function progress_layout(self, item, row)
     local info = win ~= -1 and fn.getwininfo(win)[1]
     local gutter = info and info.textoff or 0
     item.inline = win ~= -1 and vim.wo[win].signcolumn == 'no'
-    local bytes = api.nvim_buf_get_offset(self.buf, row + 1) - api.nvim_buf_get_offset(self.buf, row)
-    local cells = bytes > width * 4 and width or fn.strdisplaywidth(api.nvim_buf_get_lines(self.buf, row, row + 1, true)[1])
+    local cells = line_width(self.buf, row, width)
     -- The first sign can open an automatic two-cell column on redraw.
     -- Neovim also inserts one space before end-of-line virtual text.
     local sign = win ~= -1 and vim.wo[win].signcolumn or ''
@@ -89,7 +97,7 @@ local function draw_progress(self, row)
   }
   if item.below then
     opts.virt_lines = { label }
-    opts.virt_lines_above = item.win ~= -1 and fn.line('w$', item.win) == row + 1 and row > 0
+    opts.virt_lines_above = at_bottom(item.win, row)
   else
     opts.virt_text, opts.virt_text_pos = label, 'eol'
   end
@@ -303,6 +311,27 @@ function View:status(buf, row, message, hl)
     if used > info.width - info.textoff then
       opts.sign_text, opts.sign_hl_group = fn.strcharpart(chunks[1][1], 0, 1), chunks[1][2]
     end
+  end
+  mark(self, row, 0, opts)
+end
+
+function View:failure(buf, row, label, key)
+  self:clear()
+  self.buf = buf
+  api.nvim__ns_set(self.ns, { wins = {} })
+  local win = fn.bufwinid(buf)
+  local info = win ~= -1 and fn.getwininfo(win)[1]
+  local width = info and info.width - info.textoff or vim.o.columns
+  local hint = '  ' .. key
+  if fn.strdisplaywidth(hint) + 15 <= width then hint = hint .. ' output' end
+  local message = text.fit('! ' .. label, math.max(1, width - fn.strdisplaywidth(hint) - 2))
+  local chunks = { { '  ' .. message, 'DiagnosticWarn' }, { hint, 'Special' } }
+  local opts = {}
+  if line_width(buf, row, width) + fn.strdisplaywidth(message .. hint) + 3 > width then
+    opts.virt_lines = { chunks }
+    opts.virt_lines_above = at_bottom(win, row)
+  else
+    opts.virt_text, opts.virt_text_pos = chunks, 'eol_right_align'
   end
   mark(self, row, 0, opts)
 end

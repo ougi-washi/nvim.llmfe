@@ -243,9 +243,9 @@ function Workspace:running_at_cursor()
   return self:at_cursor('generating')
 end
 
-function Workspace:output_at_cursor()
-  local edit = self:running_at_cursor()
-  if not edit or not edit.activity then return end
+function Workspace:output_at_cursor(command)
+  local edit = not command and self:running_at_cursor() or self:at_cursor('error')
+  if not edit or not edit:output() then return end
   inspector.open(self, 'history', edit)
   return self.panel and self.panel.owner == edit
 end
@@ -287,7 +287,7 @@ function Workspace:invoke(instruction, explicit, command)
   if plain and not instruction then
     -- A waiting diff can overlap the progress hint. :LLMFE still jumps
     -- to that diff, while the hinted shortcut follows the running job.
-    if not command and self:output_at_cursor() then return end
+    if self:output_at_cursor(command) then return end
     edit = self:at_cursor('paused')
     -- A manual edit can move a selected hunk while its preview is active.
     if not edit and front.phase == 'paused' and front.origin.selected and front.focus then

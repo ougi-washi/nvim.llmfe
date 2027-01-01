@@ -13,7 +13,7 @@ required = sys.argv[1:] == ["--isolated"]
 if required:
     isolated = (
         "verification", "check_pipeline", "recheck", "native_verification",
-        "native_workspace", "native_workspace_scale", "native_workspace_shutdown",
+        "native_executable", "native_workspace", "native_workspace_scale", "native_workspace_shutdown",
     )
     suites = [REPO / "tests" / f"{name}.lua" for name in isolated]
 elif sys.argv[1:]:

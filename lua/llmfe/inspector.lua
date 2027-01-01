@@ -22,6 +22,14 @@ local function owner_for(panel)
   if owner and owner.serial == panel.serial then return owner end
 end
 
+local function output_action(owner)
+  if not owner then return end
+  if owner:failed_request() then return 'retry' end
+  if owner.phase == 'paused' or owner.run and owner.hunks then
+    return (owner.approval or owner.confirm) and 'scope' or 'review'
+  end
+end
+
 local function disk_row(entry, first, width)
   local glyph, color = text.decision(entry.decision)
   local prefix = ' ' .. glyph .. '  '
@@ -152,8 +160,9 @@ local function render(panel, refresh)
     footer = panel.rows[1].operation and ' ↵ confirm   ⌫ ✗   Esc ' or ' ↵ jump / confirm   ⌫ ✗   Esc '
   end
   local owner = history and owner_for(panel)
-  if owner and (owner.phase == 'paused' or owner.run and owner.hunks) then
-    footer = ((owner.approval or owner.confirm) and ' ↵ scope  ' or ' ↵ review  ') .. footer
+  local action = output_action(owner)
+  if action then
+    footer = ' ↵ ' .. action .. (width < 30 and '   Esc ' or '  ' .. footer)
   elseif owner and owner.activity then
     local activity = owner.activity
     if activity.stream and not activity.stream.message then
@@ -251,13 +260,13 @@ function M.open(workspace, kind, owner, opts)
   if front.phase == 'switching' or front.phase == 'prompt' then return end
   local source = api.nvim_get_current_buf()
   local root = require('llmfe.scope').root(source, workspace.config)
-  if not root or owner and owner.origin.root ~= root then return end
+  if not root or owner and (owner.origin or owner.outcome).root ~= root then return end
   local panel = {
     kind = kind, workspace = workspace, root = root, parent = api.nvim_get_current_win(),
     source = source, file = api.nvim_buf_get_name(source),
   }
   if owner then
-    panel.owner, panel.serial, panel.focus = owner, owner.serial, owner.activity.log
+    panel.owner, panel.serial, panel.focus = owner, owner.serial, owner:output()
   elseif opts then
     panel.pending_disk = opts.pending_disk
     if opts.hunk then
@@ -300,13 +309,13 @@ function M.open(workspace, kind, owner, opts)
   bind('<CR>', function()
     if panel.kind == 'history' then
       local owner = owner_for(panel)
-      if owner and (owner.phase == 'paused' or owner.run and owner.hunks) then
-        M.close(workspace, false, owner)
-        if owner_for(panel) then
-          if owner.phase == 'paused' then workspace:jump(owner)
-          elseif owner.hunks then changes.select(workspace, { group = owner, hunk = owner.hunks[owner.index], index = owner.index }) end
-        end
-      end
+      local action = output_action(owner)
+      if not action then return end
+      M.close(workspace, false, owner)
+      if not owner_for(panel) then return end
+      if action == 'retry' then return owner:retry_prompt() end
+      if owner.phase == 'paused' then return workspace:jump(owner) end
+      if owner.hunks then changes.select(workspace, { group = owner, hunk = owner.hunks[owner.index], index = owner.index }) end
       return
     end
     local row = panel.rows[api.nvim_win_get_cursor(panel.win)[1]]

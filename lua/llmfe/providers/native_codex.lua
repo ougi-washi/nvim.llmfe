@@ -307,6 +307,36 @@ local function category(err)
   return str(info) and info:match('^%a%w*$')
 end
 
+-- Public app-server warnings can precede turn/started. A failed Code
+-- Mode bootstrap leaves even a nominally completed turn without tools.
+function Turn:warning(p)
+  local message = str(p.message)
+  if not message then return end
+  local id, turn = str(p.threadId), str(p.turnId)
+  if id and not self.thread and not turn then
+    self.startup = self.startup or {}
+    self.startup[#self.startup + 1] = p
+    return
+  end
+  local who = self.threads[id or self.thread]
+  if id and not who or turn and (not who or who.turn ~= turn) or who and who.finished then return end
+  local lower = message:lower()
+  if
+    lower:find('failed to spawn code-mode host', 1, true)
+    or lower:find('code mode is unavailable', 1, true) and lower:find('fail closed', 1, true)
+  then
+    return self:finish('codex-code-mode-host')
+  end
+  if
+    message:find('%c')
+    or not require('llmfe.scope').is_text(message)
+    or require('llmfe.project').sensitive(message)
+  then
+    message = '[redacted]'
+  end
+  self:emit({ kind = 'warning', detail = message, actor = who and who.agent and 'agent' or nil })
+end
+
 function Turn:receive(msg)
   local method, p = msg.method, msg.params
   if msg.id ~= nil then
@@ -317,7 +347,9 @@ function Turn:receive(msg)
     return
   end
   if type(p) ~= 'table' then return end
-  if method == 'serverRequest/resolved' then
+  if method == 'warning' then
+    return self:warning(p)
+  elseif method == 'serverRequest/resolved' then
     local ticket = self.prompts[p.requestId]
     if ticket and ticket.dismiss then ticket.dismiss() end
     self.prompts[p.requestId] = nil
@@ -373,6 +405,11 @@ function Turn:submit()
   self.thread = a.thread
   local who = {}
   self.threads[self.thread] = who
+  for _, warning in ipairs(self.startup or {}) do
+    self:warning(warning)
+    if a.job ~= self then return end
+  end
+  self.startup = nil
   self:rpc('turn/start', {
     threadId = self.thread,
     input = { { type = 'text', text = self.request.prompt } },

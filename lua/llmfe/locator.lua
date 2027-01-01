@@ -49,11 +49,16 @@ function M.refresh(workspace)
       local remaining, path = ready(edit)
       count = count + remaining
       if not oldest or edit.order < oldest.order then oldest, location = edit, path end
-    elseif edit.phase == 'error' then
+    elseif edit.phase == 'error' or edit.retry then
       failed = failed + 1
       local result = edit.outcome
       local pos = point(result.span, result.path, result.row)
-      error_text = '! ' .. edit.issue .. '  ' .. address(pos) .. ' ↻'
+      if result.key and pos.buf and pos.row ~= result.row then
+        result.row = pos.row
+        edit.view:failure(pos.buf, pos.row, result.label, result.key)
+      end
+      local action = result.key and ' ' .. result.key .. ' output' or ' ↻'
+      error_text = '! ' .. result.label .. '  ' .. address(pos) .. action
     elseif edit.outcome then
       empty = empty + 1
     end
