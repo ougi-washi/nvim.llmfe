@@ -8,7 +8,7 @@ local path = root .. '/arbitrary.part'
 vim.fn.writefile({ 'disk' }, path)
 vim.cmd.edit(path)
 local buf = api.nvim_get_current_buf()
-local config = { max_bytes = 65536 }
+local config = {}
 local function put(text)
   api.nvim_buf_set_lines(buf, 0, -1, true, vim.split(text, '\n', { plain = true }))
 end
@@ -17,7 +17,7 @@ local function whole(text, instruction)
   put(text)
   local t = { kind = 'file', relative = 'arbitrary.part', path = path }
   local plan = { root = root, targets = { t }, instruction = instruction or 'change' }
-  assert(targets.snapshot(config, { buf = buf }, plan))
+  assert(targets.snapshot({ buf = buf }, plan))
   return plan
 end
 
@@ -80,6 +80,10 @@ plan.instruction = 'format and change'
 assert(validation.check(plan, proposal1, config))
 plan.instruction = 'clear this file'
 assert(assert(validation.check(plan, proposal(text, ''), config)).files[1].after == '')
+for i = 1, 1100 do
+  api.nvim_buf_set_lines(buf, 1, 2, true, { tostring(i) })
+end
+api.nvim_buf_set_lines(buf, 1, 2, true, { 'center' })
 api.nvim_buf_set_lines(buf, 0, 0, true, { 'ahead' })
 report = assert(validation.check(plan, proposal('old', 'new'), config))
 assert(not report.stale and report.files[1].after == 'ahead\nkeep  \ncenter\nnew')
@@ -110,6 +114,23 @@ assert(changed.stale and changed.hunks[1].stale and changed.semantic == 'skipped
 config.semantic = nil
 targets.release(plan)
 print('ok - stale verdict latched · changes inside an adapter invalidate its verdict')
+
+plan = whole('one\ntwo')
+local message = ('long diagnostic '):rep(128)
+config.semantic = function(_, phase)
+  local warnings = {}
+  if phase ~= 'baseline' then
+    for i = 1, 100 do
+      warnings[i] = { path = plan.targets[1].relative, message = message .. i, severity = 'warning' }
+    end
+  end
+  return warnings
+end
+local warnings = assert(validation.check(plan, rename, config)).diagnostics
+assert(#warnings == 100 and warnings[100].message == message .. '100')
+config.semantic = nil
+targets.release(plan)
+print('ok - complete semantic diagnostic list and messages')
 
 put('target\npassword = "' .. vim.fn.sha256(root) .. '"')
 plan = { root = root, instruction = 'replace', targets = { selected('x', 0, 0, 1, 0, true) } }
@@ -152,7 +173,7 @@ plan = {
     { kind = 'file', path = two, relative = 'second.other' },
   },
 }
-assert(targets.snapshot(config, { buf = buf }, plan))
+assert(targets.snapshot({ buf = buf }, plan))
 change = { edits = {
   { target = 'file_1', before = 'olderSymbol', after = 'newSymbol' },
   { target = 'file_2', before = 'olderSymbol', after = 'newSymbol' },
@@ -211,7 +232,7 @@ if pcall(vim.treesitter.language.add, 'lua') then
       { kind = 'file', path = two, relative = 'second.other' },
     },
   }
-  assert(targets.snapshot(config, { buf = buf }, plan))
+  assert(targets.snapshot({ buf = buf }, plan))
   local definition = fact(plan.targets[1], 'definition')
   definition.fingerprint = vim.fn.sha256('local function olderSymbol(n)')
   plan.evidence = {

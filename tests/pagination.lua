@@ -26,16 +26,6 @@ local function turn(i)
   assert(vim.wait(10000, function() return #responses == i or llmfe.status().phase == 'error' end, 5))
   assert(responses[i], vim.inspect(llmfe.status()))
   local data = responses[i][1]
-  local bytes = 0
-  for _, part in ipairs(data.context) do
-    bytes = bytes + #part.text
-  end
-  for _, query in ipairs(data.results or {}) do
-    for _, part in ipairs(query.items) do
-      bytes = bytes + #(part.text or part.path)
-    end
-  end
-  assert(bytes <= 1024, 'over budget ' .. bytes)
   assert(not vim.json.encode(data):find('stale ' .. term, 1, true))
   return data
 end
@@ -44,23 +34,23 @@ local function ask(query)
   responses[i][2](nil, { queries = { query }, edits = {} })
   return turn(i + 1).results[1]
 end
-llmfe.setup({ provider = provider, root = root, context_bytes = 1024, memory = { persist = false } })
+llmfe.setup({ provider = provider, root = root, memory = { persist = false } })
 llmfe.edit(key())
 turn(1)
-local found = ask({ op = 'references', query = term, count = 10, offset = 10000 })
-assert(#found.items == 10 and found.items[1].line == 10001 and found.next_offset == 10010)
+local found = ask({ op = 'references', query = term, count = 100, offset = 10000 })
+assert(#found.items == 100 and found.items[1].line == 10001 and found.next_offset == 10100)
+local all = ask({ op = 'search', query = term })
+assert(#all.items == #lines - 1 and not all.next_offset and all.items[#all.items].line == #lines)
 local tail = ask({ op = 'read', path = large, line = 12599 })
 assert(tail.items[1].text == marker .. '\n' .. lines[12600])
 local part = ask({ op = 'read', path = large, line = 7890 }).items[1]
-assert(#part.text <= 1024 and part.next_line > 7890)
-assert(
-  ask({ op = 'read', path = large, line = part.next_line, count = 1 }).items[1].text == lines[part.next_line]
-)
+assert(part.text == table.concat(lines, '\n', 7890) and not part.next_line)
+local page = ask({ op = 'read', path = large, line = 300, count = 500 }).items[1]
+assert(page.text == table.concat(lines, '\n', 300, 799) and page.next_line == 800)
 local first = ask({ op = 'read', path = long }).items[1]
-local nextpage =
-  ask({ op = 'read', path = long, line = first.next_line, offset = first.next_offset }).items[1]
-assert(#first.text == 1023 and #nextpage.text == 1023 and nextpage.next_offset == 2046)
-assert(first.text .. nextpage.text == ('⚡'):rep(682))
+assert(first.text == ('⚡'):rep(3000) .. '\nok' and not first.next_line)
+local suffix = ask({ op = 'read', path = long, line = 1, count = 1, offset = 1023 }).items[1]
+assert(suffix.text == ('⚡'):rep(3000 - 341) and suffix.next_line == 2)
 local unsaved = ask({ op = 'search', query = wrong }).items[1]
 assert(unsaved.path == live and unsaved.text == wrong)
 local newer = key()
@@ -76,7 +66,7 @@ file(newpath, { marker })
 assert(ask({ op = 'read', path = newpath }).items[1].text == marker)
 assert(started == 1)
 vim.cmd('LLMFE!')
-print('ok - generated large file · search page >10k · UTF-8 range pages · new files · live buffers')
+print('ok - generated large file · search page >10k · UTF-8 byte offsets · new files · live buffers')
 
 local nextid = #responses + 1
 llmfe.edit(key())

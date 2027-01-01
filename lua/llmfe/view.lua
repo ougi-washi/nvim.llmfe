@@ -127,17 +127,11 @@ local function pending_signs(self, o, limit)
   end
 end
 
-function View:clear(keep_signs)
-  stop_progress(self)
-  if not keep_signs then clear_signs(self) end
-  if self.other_buf and api.nvim_buf_is_loaded(self.other_buf) then
-    api.nvim_buf_clear_namespace(self.other_buf, self.ns, 0, -1)
-  end
-  self.other_buf = nil
-  local buf, maps = self.buf, self.maps
+-- Neovim remembers window-local settings separately for each buffer.
+-- Restore overrides before the review window starts showing another file.
+function View:restore_options()
   local win = self.opts and self.opts.win
-  self.buf, self.opts, self.maps, self.rows, self.tick = nil, nil, {}, nil, nil
-  if win and api.nvim_win_is_valid(win) then
+  if win and api.nvim_win_is_valid(win) and api.nvim_win_get_buf(win) == self.buf then
     local scope = { win = win, scope = 'local' }
     for name, option in pairs(self.options) do
       if api.nvim_get_option_value(name, scope) == option.value then
@@ -146,6 +140,18 @@ function View:clear(keep_signs)
     end
   end
   self.options = {}
+end
+
+function View:clear(keep_signs)
+  stop_progress(self)
+  if not keep_signs then clear_signs(self) end
+  if self.other_buf and api.nvim_buf_is_loaded(self.other_buf) then
+    api.nvim_buf_clear_namespace(self.other_buf, self.ns, 0, -1)
+  end
+  self.other_buf = nil
+  local buf, maps = self.buf, self.maps
+  self:restore_options()
+  self.buf, self.opts, self.maps, self.rows, self.tick = nil, nil, {}, nil, nil
   if not buf or not api.nvim_buf_is_loaded(buf) then return end
   api.nvim_buf_clear_namespace(buf, self.ns, 0, -1)
   if next(maps) then

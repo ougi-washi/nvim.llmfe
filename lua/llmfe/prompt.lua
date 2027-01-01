@@ -36,11 +36,12 @@ Prefer one concise observable condition per requested behavior. Never enumerate 
 local investigate = [[Choose queries OR edits per turn. Resolve necessary definitions, declarations, implementations,
 aliases, overloads, inherited members and affected callers before relying on a symbol. Follow dependencies
 in both directions until relevant contracts are covered. If evidence is missing, ask. Never invent APIs.
-Batch up to 8 independent queries. Each has op,path,query,line,count,offset. Use "" or 0 for unused values.
+Batch independent queries. Each has op,path,query,line,count,offset. Use "" or 0 for unused values.
 Paths are project-relative. list: directory, "" for root. find: name fragment or glob. search: literal query.
 references, definition, declaration, implementation, consumers, dependencies: symbol query, optional subtree.
 history: permitted path, optional symbol or line. read: path, line (one-based), count (0=to end), offset
-(byte within first line). expand: path, line, count (radius). Follow next_offset/next_line as needed.
+(bytes within first line). expand: path, line, count (radius, 0=enclosing syntax or entire file).
+Other queries return all matches unless you specify count or offset. Follow next_offset/next_line as needed.
 Results follow query order. Alternate paths are leads, not evidence. Inspect them before editing.
 Do not repeat a query on unchanged sources. State any remaining uncertainty explicitly.]]
 
@@ -57,7 +58,7 @@ local function relevant(history)
         context = item.context, refinement = item.refinement }
     end
   end
-  return items
+  return require('llmfe.memory').pack(items)
 end
 
 -- Source stamps and full fingerprints belong in the local provenance
@@ -114,22 +115,28 @@ function M.build(id, plan, context, history, revision, memory, exploration, phas
   local function add(key, value)
     if value ~= nil then fields[#fields + 1] = '"' .. key .. '":' .. wire(value) end
   end
+  -- A reviewer already receives the complete original in files[].before.
+  -- Impact searches and surrounding context may both rediscover that file.
+  local reviewed = {}
+  for _, file in ipairs(phase.files or {}) do
+    if not file.scoped then reviewed[file.path] = file.before end
+  end
   for _, part in ipairs(context) do
-    if part.relation ~= 'surrounding' or included[part.path] ~= part.text then
+    local duplicate = reviewed[part.path] == part.text
+      or part.relation == 'surrounding' and included[part.path] == part.text
+    if part.snapshot or not duplicate then
       excerpts[#excerpts + 1] = part
     end
     included[part.path] = true
   end
   add('decisions', relevant(history))
   add('context', excerpts)
-  local context_field, catalog = #fields
   if exploration and exploration.paths then
     for _, path in ipairs(exploration.paths) do
       if not included[path] then paths[#paths + 1] = path end
     end
     if #paths > 0 then
       add('project_paths', paths)
-      catalog = #fields
     end
   end
   if revision then
@@ -150,32 +157,7 @@ function M.build(id, plan, context, history, revision, memory, exploration, phas
   local output, session = protocol.schema(ids, exploration)
   local instructions = prefix(memory, exploration)
   local schema_size = #vim.json.encode(output)
-  local function encode() return '{' .. table.concat(fields, ',') .. '}' end
-  local body = encode()
-  local limit = phase.input_bytes and phase.input_bytes - #instructions - schema_size
-  local removed = 0
-  if limit and #body > limit then
-    if catalog then
-      table.remove(fields, catalog)
-      body = encode()
-    end
-    -- Discard optional low-ranked excerpts last-to-first. Do not truncate
-    -- an editable target, an explicit read, or a project instruction.
-    local excess = #body - limit
-    for i = #excerpts, 1, -1 do
-      if excess <= 0 then break end
-      local part = excerpts[i]
-      if part.relation ~= 'requested' and part.relation ~= 'instructions'
-          and part.relation ~= 'constraints' then
-        excess = excess - #wire(part) - (#excerpts > 1 and 1 or 0)
-        table.remove(excerpts, i)
-        removed = removed + 1
-      end
-    end
-    fields[context_field] = '"context":' .. wire(excerpts)
-    body = encode()
-    if #body > limit then return nil, 'capacity' end
-  end
+  local body = '{' .. table.concat(fields, ',') .. '}'
   local size = 0
   for _, part in ipairs(excerpts) do size = size + #part.text end
   for _, result in ipairs(exploration and exploration.results or {}) do
@@ -190,7 +172,7 @@ function M.build(id, plan, context, history, revision, memory, exploration, phas
     prompt = body,
     targets = targets,
     instruction = plan.instruction,
-  }, nil, { bytes = #body + #instructions + schema_size, context = size, omitted = removed }
+  }, { bytes = #body + #instructions + schema_size, context = size }
 end
 
 return M

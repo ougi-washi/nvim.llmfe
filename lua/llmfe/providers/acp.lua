@@ -76,6 +76,15 @@ function Client:done(err, output)
   local queued, id = self.queued, self.id
   self.job, self.queued = nil, nil
   process.settled(job)
+  -- Only active waiters own an unfinished initialization. Idle adapters
+  -- survive cancellation and must be able to start a fresh process.
+  if job.waiting and self.server.proc and not self.server.ready then
+    local waiting = false
+    for client in pairs(self.server.clients) do
+      if client.job and client.job.waiting then waiting = true break end
+    end
+    if not waiting then self.server:close(err) end
+  end
   if job.cancelled then err, output = 'cancelled', nil end
   job.cb(err, output, id)
   if queued then queued.run() end
@@ -89,7 +98,7 @@ function Client:interrupt()
 end
 
 function Client:disconnect(reason)
-  -- A timed-out turn can still emit chunks. Never reuse its session while
+  -- A cancelled turn can still emit chunks. Never reuse its session while
   -- the same process is serving other clients.
   local slot = self.server.sessions[self.id]
   if slot and slot.owner == self then
@@ -113,7 +122,7 @@ function Client:submit()
   local req = job.req
   local schema = req.schema and ('\n' .. vim.json.encode({ schema = req.schema })) or ''
   local text = req.system .. schema .. tag(self, self.id) .. req.prompt
-  job.pieces, job.bytes = {}, 0
+  job.pieces = {}
   self.server:rpc(
     self,
     'session/prompt',
@@ -223,8 +232,6 @@ function Server:receive(msg)
   end
   if not job.pieces or job.cancelled then return end
   if update.sessionUpdate == 'agent_message_chunk' and update.content.type == 'text' then
-    job.bytes = job.bytes + #update.content.text
-    if job.bytes > c.config.max_bytes * 8 + 4096 then return c:disconnect('max_bytes') end
     table.insert(job.pieces, update.content.text)
   end
 end
@@ -305,7 +312,7 @@ local function adapter(server)
     end
     if not c.job or c.job.req.id ~= id or c.job.cancelled then return end
     if not c.job.pieces then return c:disconnect('cancelled') end
-    process.interrupt(c.job, c.config.timeout, function(reason) c:disconnect(reason) end)
+    process.interrupt(c.job, function(reason) c:disconnect(reason) end)
     c:interrupt()
   end
   function a.stop()

@@ -30,7 +30,7 @@ local function setup(options, adapter)
     pending[#pending + 1] = { body = vim.json.decode(req.prompt), done = done }
   end
   llmfe.setup(vim.tbl_extend('force', {
-    root = root, provider = adapter, context_bytes = 0, memory = { persist = false },
+    root = root, provider = adapter, discovery = false, memory = { persist = false },
   }, options or {}))
 end
 local function turn(stage)
@@ -80,7 +80,7 @@ assert(read(first) == 'new' and read(second) == 'manual\nuntouched\nright old')
 print('ok - a superseded rollback cannot touch a different file')
 
 local large = open('large', 'old\n' .. string.rep('unselected', 200))
-setup({ max_bytes = 1024, review = { independent = 'always' } }, {
+setup({ review = { independent = 'always' } }, {
   capabilities = function() return { review = true } end,
 })
 vim.cmd('1LLMFE change value')
@@ -95,7 +95,7 @@ end
 assert(finished() == 'review')
 feed('<CR>')
 assert(read(large) == 'new\n' .. string.rep('unselected', 200))
-print('ok - a small selection fits review even when the file exceeds the budget')
+print('ok - review preserves a small selection inside a larger file')
 
 vim.cmd('1LLMFE change again')
 wait(function() return #pending > 0 end)
@@ -203,7 +203,7 @@ local target = open('target', 'original')
 local symbols = { 'FirstRelatedSymbol', 'SecondRelatedSymbol' }
 assert(vim.fn.writefile({ table.concat(symbols, ' ') }, root .. '/related') == 0)
 setup({
-  context_bytes = 4096,
+  discovery = true,
   verification = { checks = {
     { name = 'first', symbols = { symbols[1] }, command = { 'true' } },
     { name = 'second', symbols = { symbols[2] }, command = { 'false' } },
@@ -228,7 +228,7 @@ assert(verification.checks[2].status == (unavailable and 'unavailable' or 'faile
 print('ok - distinct referenced symbols on the same line each trigger their checks')
 
 setup({
-  context_bytes = 4096,
+  discovery = true,
   review = { independent = false },
   verification = { checks = { { name = 'late', paths = { 'related' }, command = { 'false' } } } },
 }, { capabilities = function() return { review = true } end })

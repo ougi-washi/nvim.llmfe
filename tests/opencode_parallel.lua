@@ -5,7 +5,6 @@ vim.env.XDG_STATE_HOME = tmp
 local opts = {
   root = tmp .. '/project',
   command = { 'python3', '-I', vim.fn.fnamemodify('tests/rpc_fixture.py', ':p'), 'opencode' },
-  timeout = 1500,
 }
 local spawn, children = process.spawn, {}
 process.spawn = function(...)

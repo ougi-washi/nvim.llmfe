@@ -1,5 +1,5 @@
 local adapter = require('llmfe.providers.local').new()
-adapter.start({ url = 'http://example.com/v1', timeout = 500 })
+adapter.start({ url = 'http://example.com/v1' })
 local problem
 adapter.request({ id = 1 }, function(err) problem = err end)
 assert(vim.wait(500, function() return problem ~= nil end, 5))

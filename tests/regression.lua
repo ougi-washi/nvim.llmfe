@@ -38,7 +38,7 @@ local function go(buf) vim.cmd('hide buffer ' .. buf) end
 
 prompt('private-a')
 go(b)
-cb('timeout')
+cb('offline')
 phase('error')
 local old = count
 keys(',a<CR>')

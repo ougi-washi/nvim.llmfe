@@ -15,7 +15,7 @@ local fake = {
     cb(nil, { edits = { { target = t.id, before = t.text, after = 'renamed' } } })
   end,
 }
-llmfe.setup({ provider = fake, context_bytes = 0, memory = { persist = false } })
+llmfe.setup({ provider = fake, discovery = false, memory = { persist = false } })
 local before = vim.fn.undotree().seq_cur
 feed('gg0f(lve,arename<CR>')
 phase('error')
@@ -46,7 +46,7 @@ llmfe.setup({
       cb('offline')
     end,
   },
-  context_bytes = 0,
+  discovery = false,
   memory = { persist = false },
 })
 feed('gg0jVj,acorrect<CR>')

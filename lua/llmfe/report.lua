@@ -9,7 +9,7 @@ function M.new(id)
     verification = { status = 'skipped', checks = {} },
     reviews = { self = 'skipped', independent = 'skipped' },
     metrics = {
-      rounds = 0, corrections = 0, queries = 0, misses = 0, cache_hits = 0, context_bytes = 0,
+      rounds = 0, corrections = 0, queries = 0, misses = 0, cache_hits = 0, retrieved_bytes = 0,
       retrieval_ms = 0, model_ms = 0, verification_ms = 0, prompt_bytes = 0,
     },
     coverage = { gaps = {}, affected = {}, references = {} },
@@ -124,7 +124,7 @@ function M.lines(r)
   local rows = {
     ('%s  ·  %s  ·  %s'):format(r.status, r.stage, r.error or v.status),
     ('↻ %d  ·  %d queries  ·  %d cached  ·  %d B'):format(
-      m.corrections, m.queries, m.cache_hits, m.context_bytes),
+      m.corrections, m.queries, m.cache_hits, m.retrieved_bytes),
     ('read %.0f ms  ·  model %.0f ms  ·  checks %.0f ms'):format(
       m.retrieval_ms, m.model_ms, m.verification_ms),
   }

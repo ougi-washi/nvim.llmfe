@@ -2,7 +2,6 @@ local tmp = vim.fn.tempname()
 vim.env.XDG_STATE_HOME = tmp
 local opts = {
   root = tmp .. '/project',
-  timeout = 100,
   command = { 'python3', '-I', vim.fn.fnamemodify('tests/fixtures/codex_parallel.py', ':p') },
   model = 'example',
   effort = 'low',
@@ -104,7 +103,7 @@ vim.system = function(argv, ...)
   if argv[1] == 'python3' then spawned = spawned + 1 end
   return system(argv, ...)
 end
-llmfe.setup(vim.tbl_extend('force', opts, { provider = 'codex', timeout = 3000, context_bytes = 0 }))
+llmfe.setup(vim.tbl_extend('force', opts, { provider = 'codex', discovery = false }))
 local function key(s) vim.api.nvim_feedkeys(vim.keycode(s), 'mx', false) end
 for row = 1, 4 do
   vim.api.nvim_win_set_cursor(0, { row, 0 })

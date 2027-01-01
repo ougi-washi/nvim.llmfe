@@ -41,6 +41,9 @@ function M.new(plan)
     stats = { cache_hits = 0, cache_misses = 0, scans = 0, inventory_hits = 0, lsp_hits = 0, parsed = 0 },
     evidence = { resolved_symbols = {}, inspected_callers = {}, dependencies = {}, contracts = {}, unresolved = {} },
     cancel = {},
+    checked = {},
+    observed = {},
+    documents = {},
     queries = {},
     jobs = {},
     handles = {},
@@ -91,7 +94,7 @@ function Project:stop()
   for fd, pending in pairs(self.handles) do
     if not pending then uv.fs_close(fd) end
   end
-  self.jobs, self.handles = {}, {}
+  self.jobs, self.handles, self.documents = {}, {}, {}
 end
 
 -- Yield heavy work back to Neovim and allow independent lookups to overlap.
@@ -100,16 +103,18 @@ function Project:run(work, done)
   local function step(...)
     if self.stopped then return end
     self.slice = uv.hrtime()
-    local ok, value, err = coroutine.resume(co, ...)
+    local ok, value, err, details = coroutine.resume(co, ...)
     if not ok then
       self.failure = value
       return done(nil, 'context')
     end
-    if coroutine.status(co) == 'dead' then return done(value, err) end
+    if coroutine.status(co) == 'dead' then return done(value, err, details) end
     if value then
       value(vim.schedule_wrap(step))
     else
-      vim.schedule(step)
+      -- Chaining scheduled callbacks can keep Neovim draining the same
+      -- queue without polling for input, timers or cancellation.
+      vim.defer_fn(step, 0)
     end
   end
   vim.schedule(step)
@@ -162,7 +167,7 @@ local function read_policy(project)
   local policy = { vim.json.encode(project.exclude) }
   for _, name in ipairs(project.rule_names) do
     local path = vim.fs.joinpath(project.root, name)
-    local source = scope.read(path, 1024 * 1024, not uv.fs_lstat(path))
+    local source = scope.read(path, not uv.fs_lstat(path))
     policy[#policy + 1] = name .. ':' .. (source and vim.fn.sha256(source) or '-')
   end
   if project.git then
@@ -234,26 +239,44 @@ function Project:index()
   return true
 end
 
-local secret_keys = { 'apikey', 'password', 'secret', 'accesstoken', 'authtoken', 'privatekey' }
-function M.sensitive(text)
-  if text:find('[%z\1-\8\14-\31\127]') then return true end
-  if text:find('BEGIN [A-Z ]*PRIVATE KEY', 1) or text:find('://[^%s/:]+:[^%s/]+@') then return true end
-  for _, prefix in ipairs({ 'gh[pousr]_', 'github_pat_', '%f[%w]sk%-', 'AKIA', 'xox[abprs]%-' }) do
-    for value in text:gmatch(prefix .. '([%w_%-]+)') do
-      if #value >= 16 then return true end
+local printable = vim.lpeg.R('\9\13', ' \126', '\128\255') ^ 0 * -vim.lpeg.P(1)
+
+-- This pure function also runs on libuv workers. Keep the input intact so
+-- assignments split across lines are checked just like single-line ones.
+local function secrets(text)
+  if text:find('BEGIN ', 1, true) and text:find('BEGIN [A-Z ]*PRIVATE KEY')
+    or text:find('://', 1, true) and text:find('://[^%s/:]+:[^%s/]+@') then return true end
+  if text:find('gh', 1, true) or text:find('github_pat_', 1, true) or text:find('sk-', 1, true)
+    or text:find('AKIA', 1, true) or text:find('xox', 1, true) then
+    for _, prefix in ipairs({ 'gh[pousr]_', 'github_pat_', '%f[%w]sk%-', 'AKIA', 'xox[abprs]%-' }) do
+      for value in text:gmatch(prefix .. '([%w_%-]+)') do
+        if #value >= 16 then return true end
+      end
     end
   end
+  if not text:find(':', 1, true) and not text:find('=', 1, true) then return false end
+  local secret_keys = { 'apikey', 'password', 'secret', 'accesstoken', 'authtoken', 'privatekey' }
   -- Anchor on token boundaries. Reattempting a greedy match at each byte
   -- of a long identifier would make validation quadratic.
   for name, value in text:gmatch([=[%f[%w_%-]([%w_%-]+)["']?%s*[:=]%s*["']?([^%s",'{};]+)]=]) do
     if #value >= 12 and value:match('^[%w_+%./=%-]+$') then
       local key = name:lower():gsub('[_%-]', '')
       for _, suffix in ipairs(secret_keys) do
-        if vim.endswith(key, suffix) then return true end
+        if key:sub(-#suffix) == suffix then return true end
       end
     end
   end
   return false
+end
+
+function M.sensitive(text, project)
+  if not printable:match(text) then return true end
+  if not project or #text <= block then return secrets(text) end
+  local result = coroutine.yield(function(resume)
+    local worker = uv.new_work(secrets, resume)
+    if not worker:queue(text) then resume(true) end
+  end)
+  return result ~= false
 end
 
 function Project:locate(name)
@@ -289,7 +312,7 @@ local function stream(self, src, consume)
     for first = 0, count - 1, 256 do
       local lines = api.nvim_buf_get_lines(src.buf, first, math.min(first + 256, count), true)
       for i, line in ipairs(lines) do
-        if line:find('\n', 1, true) or not scope.is_text(line) or M.sensitive(line) then
+        if line:find('\n', 1, true) or not scope.is_text(line) or M.sensitive(line, self) then
           return nil, 'excluded'
         end
         consume(line, first + i)
@@ -339,7 +362,7 @@ local function stream(self, src, consume)
       local stop = data:find('\n', start, true)
       if not stop then break end
       local line = join(data:sub(start, stop - 1)):gsub('\r$', '')
-      if not scope.is_text(line) or M.sensitive(line) then return close(nil, 'excluded') end
+      if not scope.is_text(line) or M.sensitive(line, self) then return close(nil, 'excluded') end
       row = row + 1
       consume(line, row)
       start = stop + 1
@@ -348,7 +371,7 @@ local function stream(self, src, consume)
     self:checkpoint()
   end
   local tail = join('')
-  if not scope.is_text(tail) or M.sensitive(tail) then return close(nil, 'excluded') end
+  if not scope.is_text(tail) or M.sensitive(tail, self) then return close(nil, 'excluded') end
   if tail ~= '' or row == 0 then consume(tail, row + 1) end
   return close(true)
 end
@@ -369,7 +392,7 @@ function Project:lines(name, consume)
       text = cached.text
     else
       self.stats.cache_misses = self.stats.cache_misses + 1
-      text, err = scope.read(src.path, block + 1, src.absent)
+      text, err = scope.read(src.path, src.absent)
       if not text then return nil, err end
       if M.sensitive(text) then return nil, 'excluded' end
       remember(self.root, src.path, src.key, text)
@@ -383,7 +406,17 @@ function Project:lines(name, consume)
   end
   local check = self:locate(name)
   if not check or check.key ~= src.key then return nil, 'stale' end
+  self.checked[name] = src.key
   return true, nil, src
+end
+
+-- Recheck path permissions on every use. Avoid rescanning an entire unchanged
+-- document on every follow-up, even if it is too large for the shared cache.
+function Project:validate(name)
+  local src, err = self:locate(name)
+  if not src then return nil, err end
+  if self.checked[name] == src.key then return true end
+  return self:lines(name, function() end)
 end
 
 -- A short selection can be inside an otherwise private or binary file.
@@ -399,7 +432,7 @@ function Project:authorize(targets, indexed)
       if not indexed or target.kind == 'new' then unchecked[#unchecked + 1] = name end
       if target.kind ~= 'new' then
         if not indexed then self.names[name] = true end
-        local ok, err = self:lines(name, function() end)
+        local ok, err = self:validate(name)
         if not ok then return nil, err end
       else
         local ok, err = scope.allowed(self.root, target.path, self.exclude, true)
@@ -421,88 +454,47 @@ function Project:authorize(targets, indexed)
   return true
 end
 
--- A small verified directory preview helps an agent choose its first
--- lookup. The rest of the project remains available through list/find.
-function Project:catalog(terms, budget)
-  local lead, other = {}, {}
-  local seen = {}
+-- Prefer matches by name, then show other verified root entries.
+function Project:catalog(terms)
+  local lead, other, seen = {}, {}, {}
   for _, name in ipairs(self.files) do
     local base = vim.fs.basename(name)
     local root = name:match('^([^/]+/)') or name
     if terms[base] or terms[base:match('^[^.]+')] then
-      lead[#lead + 1] = { name, name }
-    elseif not seen[root] and #other < 64 then
-      other[#other + 1] = { root, name }
+      if self:validate(name) then lead[#lead + 1] = name end
+    elseif not seen[root] and self:validate(name) then
+      other[#other + 1] = root
       seen[root] = true
     end
     self:checkpoint()
   end
-  vim.list_extend(lead, other)
-  local result = {}
-  seen = {}
-  for _, entry in ipairs(lead) do
-    if #result >= 32 or budget <= 0 then break end
-    local label, name = unpack(entry)
-    if not seen[label] and #label <= budget then
-      local src = self:locate(name)
-      if src and src.size <= block and self:lines(name, function() end) then
-        result[#result + 1] = label
-        seen[label] = true
-        budget = budget - #label
-      end
-    end
-    self:checkpoint()
-  end
-  return result
+  return vim.list_extend(lead, other)
 end
 
--- One-based line ranges. Offset paginates a single very long UTF-8 line.
-function Project:read(name, first, count, budget, offset)
-  local lines, stop, more, rest, last = {}, first + count, nil, nil, 0
+-- One-based line ranges. A missing or zero count requests the entire tail.
+-- An explicit byte offset must start on a UTF-8 boundary of the first line.
+function Project:read(name, first, count, offset)
+  local lines, more, invalid = {}
   local ok, err, src = self:lines(name, function(line, row)
-    last = row
     if more or row < first then return end
-    if row >= stop then
+    if count and count > 0 and row - first >= count then
       more = row
       return
     end
     if row == first and offset and offset > 0 then
-      if offset >= #line then
-        more = first
-        return
-      end
+      if offset >= #line then invalid = true return end
       line = line:sub(offset + 1)
-      if not scope.is_text(line) then
-        more = first
-        return
-      end
-    end
-    local cost = #line + (#lines > 0 and 1 or 0)
-    if cost > budget then
-      more = row
-      if #lines == 0 then
-        local prefix = line:sub(1, budget)
-        while #prefix > 0 and not scope.is_text(prefix) do
-          prefix = prefix:sub(1, -2)
-        end
-        if #prefix > 0 then
-          lines[1] = prefix
-          rest = (offset or 0) + #prefix
-        end
-      end
-      return
+      if not scope.is_text(line) then invalid = true return end
     end
     lines[#lines + 1] = line
-    budget = budget - cost
   end)
   if not ok then return nil, err end
-  if #lines == 0 then return nil, first > last and 'range' or 'max_bytes' end
+  if invalid or #lines == 0 then return nil, 'range' end
   return self:describe({
     path = name,
     line = first,
     text = table.concat(lines, '\n'),
     next_line = more,
-    next_offset = rest,
     offset = offset and offset > 0 and offset or nil,
   }, 'read', src)
 end
@@ -518,13 +510,21 @@ function Project:describe(part, relation, src)
   return part
 end
 
--- Cache syntax and symbol data on the same revision-bound, bounded source
--- entries as text. Large sources retain streaming semantics instead.
+-- Cache parsed documents by revision. Large files are streamed once and
+-- retained only in the current investigation when a syntax query needs them.
 function Project:document(name)
   local src = self:locate(name)
-  if not src or src.size > block then return end
-  local item = cache[src.path]
-  if not item or item.root ~= self.root or item.key ~= src.key then
+  if not src then return end
+  local item = self.documents[name] or cache[src.path]
+  if item and item.root == self.root and item.key == src.key then return item, src end
+  self.documents[name] = nil
+  if src.size > block then
+    local lines = {}
+    local ok, _, current = self:lines(name, function(line, row) lines[row] = line end)
+    if not ok or current.key ~= src.key then return end
+    item = { root = self.root, key = src.key, lines = lines, text = table.concat(lines, '\n') }
+    self.documents[name] = item
+  else
     if not self:lines(name, function() end) then return end
     item = cache[src.path]
     if not item or item.key ~= src.key then return end

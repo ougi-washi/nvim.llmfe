@@ -74,13 +74,11 @@ local function run()
   assert(not allowed('dangling.c', {}, true))
   resolve('change', { exclude = { '**/main.c' } }, 'excluded')
   resolve('change', { exclude = 'bad' }, 'scope')
-  resolve('change', { max_files = 0 }, 'max_files')
 
   eq('int main(void) {\n  return allocate();\n}', scope.read(path))
   local crlf = write('note.txt', { 'one\r', 'two\r', '\r' })
   eq('one\ntwo\n', scope.read(crlf))
-  eq('one\ntwo\n', scope.read(crlf, 8))
-  eq('header', scope.read(write('bom.txt', { '\239\187\191header' }), 6))
+  eq('header', scope.read(write('bom.txt', { '\239\187\191header' })))
   eq('bracket', scope.read(write('odd[file.txt', { 'bracket' })))
   eq('', scope.read(write('empty.txt', {})))
   local binary = write('binary.dat', { 'A\nB' }) -- writefile encodes internal LF as NUL
@@ -96,7 +94,6 @@ local function run()
   eq(nil, scope.read(root .. '/missing.txt'))
   api.nvim_buf_set_lines(buf, 1, 2, true, { '  return fast_allocate();' })
   eq('int main(void) {\n  return fast_allocate();\n}', scope.read(path))
-  eq(nil, scope.read(path, 2))
 
   write('src/util.h')
   write('src/vendor/private.c')
@@ -120,7 +117,6 @@ local function run()
   eq({ '**/generated/**' }, config.exclude)
   eq({ 'src/space file.c' }, names(resolve('@"src/space file.c" fix')))
   eq('@"src/space file.c" !**/tests/**', resolve('@"src/space file.c" fix, skip tests').confirm)
-  resolve('@src/**/*.{c,h} change', { max_files = 2 }, 'max_files')
   resolve('@src/**/*.rs fix', {}, 'empty')
   resolve('@../* fix', {}, 'scope')
   resolve('@**/*.c !bad[ fix', {}, 'scope')
@@ -252,7 +248,6 @@ local function run()
   eq(true, plan.targets[1].bind_absent)
   eq(local_buf, plan.targets[1].buf)
   eq(nil, uv.fs_stat(root .. '/unsaved.lua'))
-  resolve('@*.lua update', { max_files = 1 }, 'max_files')
   for _, id in ipairs({ local_buf, ignored_buf, hidden_buf, denied_buf }) do
     api.nvim_buf_delete(id, { force = true })
   end
@@ -269,29 +264,27 @@ local function run()
     assert(vim.wait(2000, function() return result ~= nil end, 5), 'missing context callback')
     eq(expected_err, problem)
     if problem then eq({}, result) end
-    local size, by_path = 0, {}
+    local by_path = {}
     for _, part in ipairs(result) do
       assert(part.line >= 1 and #part.text > 0)
-      size = size + #part.text
       by_path[part.path] = (by_path[part.path] or '') .. part.text
     end
-    assert(size <= (options.context_bytes or 32768))
     return by_path, result, request
   end
   local parts, chunks = collect({})
   eq(scope.read(path), parts['src/main.c'])
   eq(1, chunks[1].line)
-  eq({}, collect({ context_bytes = 0 }))
-  collect({ context_bytes = 12 })
+  eq({}, collect({ discovery = false }))
   eq({}, collect({}, '+ x.lua !src/main.c implement'))
   eq({}, collect({}, '+ x.lua implement, do not touch src/main.c'))
   eq({}, collect({}, 'create x.lua for this, do not touch src/main.c'))
-  parts, chunks = collect({ context_bytes = 10 }, '#src/util.h fix')
-  eq({ ['src/util.h'] = 'src/util.h' }, parts)
+  parts, chunks = collect({}, '#src/util.h fix')
+  eq('src/util.h', parts['src/util.h'])
   eq(1, chunks[1].line)
-  collect({ context_bytes = 9 }, '#src/util.h fix', 'max_bytes')
-  collect({ context_bytes = 0 }, '#src/util.h fix', 'max_bytes')
-  collect({ max_files = 1 }, '#src/util.h #src/b.c fix', 'max_files')
+  collect({ discovery = false }, '#src/util.h fix', 'context')
+  parts = collect({}, '#src/util.h #src/b.c fix')
+  eq('src/util.h', parts['src/util.h'])
+  eq('src/b.c', parts['src/b.c'])
   collect({}, '#src/util.h !src/util.h fix', 'excluded')
   collect({}, '#src/no-file.h fix', 'missing')
   collect({}, '#link.c fix', 'symlink')
@@ -404,13 +397,27 @@ local function run()
   eq('use_alias();', parts['src/caller.c'])
   eq(nil, parts['src/denied.c'])
   delay = true
-  parts = collect({})
-  assert(stopped, 'no LSP cancellation after context deadline')
-  eq('struct definition {};', parts['src/definition.h'])
-  eq(nil, parts['src/caller.c'])
+  local delivered = false
+  local cancel = context.collect({}, origin, resolve('simplify'), function() delivered = true end)
+  assert(vim.wait(2000, function() return release ~= nil end, 5))
+  cancel()
+  assert(vim.wait(1000, function() return stopped end, 5), 'LSP request was not cancelled')
   release()
   vim.wait(15)
+  assert(not delivered, 'late LSP reply after cancellation')
+  -- An exited server cannot answer its pending request. Lexical discovery
+  -- must complete without a timer and without accepting late results.
+  release = nil
+  local fallback
+  context.collect({}, origin, resolve('simplify'), function(found, issue, project)
+    assert(not issue, issue)
+    fallback = found
+    project:stop()
+  end)
+  assert(vim.wait(2000, function() return release ~= nil end, 5))
   vim.lsp.get_client_by_id(client):stop(true)
+  assert(vim.wait(2000, function() return fallback ~= nil end, 5), 'discovery waited for an exited LSP')
+  assert(vim.iter(fallback):any(function(item) return item.path == 'src/alloc.c' end))
 
   vim.bo[buf].filetype = 'c'
   if vim.treesitter.get_parser(buf) then

@@ -10,7 +10,7 @@ local source, win = api.nvim_get_current_buf(), api.nvim_get_current_win()
 llmfe.setup({
   root = root,
   key = ',a',
-  context_bytes = 0,
+  discovery = false,
   memory = { persist = false },
   provider = { request = function(req, reply) pending[req.instruction] = reply end },
 })

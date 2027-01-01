@@ -13,18 +13,18 @@ local function collect(path, text, exclude)
   local origin = { buf = api.nvim_get_current_buf(), path = root .. '/' .. path, row = 0, col = 0 }
   local result, reason, project
   require('llmfe.context').collect({}, origin, spec, function(parts, err, p) result, reason, project = parts, err, p end)
-  assert(vim.wait(3000, function() return result ~= nil end, 5))
+  assert(vim.wait(10000, function() return result ~= nil end, 5))
   assert(not reason, project.failure or reason)
   return result, project
 end
 local source, word = id(0), id(1)
 vim.cmd.edit(put(source, { word }))
 local chain = {}
-for i = 1, 6 do
-  chain[i] = id(20 + i) .. '/' .. id(30 + i) .. '.' .. id(40 + i)
+for i = 1, 64 do
+  chain[i] = id(200 + i) .. '/' .. id(300 + i) .. '.' .. id(400 + i)
   put(chain[i], { id(i) .. ' ' .. id(i + 1) })
 end
-put(id(50), { id(5) .. ' ' .. id(2) }) -- a cycle in the middle
+put(id(500), { id(5) .. ' ' .. id(2) }) -- a cycle in the middle
 local parts, project = collect(source, word)
 local reached = {}
 for _, item in ipairs(parts) do
@@ -38,10 +38,10 @@ project:stop()
 -- A real LSP transport backed by a generated in-process graph. Most paths
 -- have no lexical overlap with the edited symbol. Include overloads,
 -- inherited contracts, incoming/outgoing calls, a cycle and a denied edge.
-local paths, names = {}, {}
-for i = 1, 10 do
-  names[i] = id(60 + i)
-  paths[i] = put(names[i], { id(80 + i), i == 4 and word or id(100 + i), id(120 + i) })
+local paths, names, depth = {}, {}, 96
+for i = 1, depth do
+  names[i] = id(600 + i)
+  paths[i] = put(names[i], { id(700 + i), i == 4 and word or id(800 + i), id(900 + i) })
 end
 local function range(first, last)
   return { start = { line = first, character = 0 }, ['end'] = { line = last, character = 1 } }
@@ -51,10 +51,11 @@ local function item(i)
     return { uri = vim.uri_from_fname(root .. '/' .. source), kind = 12, name = word,
       range = range(0, 0), selectionRange = range(0, 0) }
   end
-  return { uri = vim.uri_from_fname(paths[i]), kind = 12, name = id(100 + i),
+  return { uri = vim.uri_from_fname(paths[i]), kind = 12, name = id(800 + i),
     range = range(0, 2), selectionRange = range(1, 1) }
 end
-local count = 0
+local count, visited, successor = 0, {}, { [word] = 7 }
+for i = 11, depth do successor[item(i == 11 and 7 or i - 1).name] = i end
 local function serve(dispatch)
   local closed = false
   local function close()
@@ -89,7 +90,9 @@ local function serve(dispatch)
       elseif method == 'callHierarchy/incomingCalls' then
         value = { { from = item(4), fromRanges = { range(1, 1) } } }
       elseif method == 'callHierarchy/outgoingCalls' then
-        value = { { to = item(args.item.name == word and 7 or 0) } }
+        local symbol = args.item.name
+        visited[symbol] = (visited[symbol] or 0) + 1
+        value = { { to = item(successor[symbol] or 0) } }
       elseif method == 'typeHierarchy/supertypes' then
         value = { item(8) }
       elseif method == 'typeHierarchy/subtypes' then
@@ -113,7 +116,9 @@ for i = 1, 9 do
   local hit = assert(indexed[names[i]], 'missing LSP edge ' .. i)
   assert(hit.method == 'lsp' and hit.line == 1 and hit.last == 3, vim.inspect(hit))
 end
-assert(count < 40, 'unbounded hierarchy cycle')
+for _, calls in pairs(visited) do assert(calls == 1, 'hierarchy cycle was revisited') end
+assert(indexed[names[depth]] and indexed[names[depth]].relation == 'callee', 'deep LSP edge missing')
+assert(#project.evidence.dependencies > 128, 'discarded dependency evidence')
 assert(vim.iter(project.evidence.resolved_symbols):any(function(x)
   return x.path == source and x.fingerprint == vim.fn.sha256(word) and x.matched and x.method == 'lsp'
 end))
@@ -122,10 +127,10 @@ local lookup, queries = require('llmfe.lookup'), {}
 for _, op in ipairs({ 'definition', 'declaration', 'implementation', 'consumers', 'dependencies' }) do
   queries[#queries + 1] = { op = op, query = word }
 end
-local parsed = assert(lookup.decode({ queries = queries }, 262144))
+local parsed = assert(lookup.decode({ queries = queries }))
 local results, err
-lookup.batch(project, parsed.queries, 32768, function(r, e) results, err = r, e end)
-assert(vim.wait(3000, function() return results or err end, 5))
+lookup.batch(project, parsed.queries, function(r, e) results, err = r, e end)
+assert(vim.wait(10000, function() return results or err end, 5))
 assert(results, project.failure or err)
 assert(results[1].items[1].relation == 'definition' and results[2].items[1].relation == 'declaration')
 assert(results[3].items[1].relation == 'implementation')

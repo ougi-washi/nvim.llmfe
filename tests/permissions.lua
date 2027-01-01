@@ -119,11 +119,11 @@ print('ok - permission changes between turns')
 local dirty_rules = vim.fn.bufadd(root .. '/.ignore')
 vim.fn.bufload(dirty_rules)
 api.nvim_buf_set_lines(dirty_rules, 0, -1, false, { main })
-for _, budget in ipairs({ 0, 32768 }) do
-  llmfe.setup({ root = root, provider = provider, context_bytes = budget, memory = { persist = false } })
+for _, discovery in ipairs({ false, true }) do
+  llmfe.setup({ root = root, provider = provider, discovery = discovery, memory = { persist = false } })
   llmfe.edit(id())
   fail('excluded')
   assert(calls == i)
 end
-print('ok - unsaved ignore file · zero context still enforces privacy')
+print('ok - unsaved ignore file · privacy with discovery on and off')
 vim.fn.delete(root, 'rf')

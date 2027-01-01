@@ -49,7 +49,7 @@ if lines[0].split()[-1] != lines[-1].split()[-1]:
     raise SystemExit(1)
 ]] }
 llmfe.setup({
-  root = root, provider = adapter(false), context_bytes = 0,
+  root = root, provider = adapter(false), discovery = false,
   memory = { persist = false, compact = false },
   verification = {
     checks = { {

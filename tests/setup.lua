@@ -18,10 +18,18 @@ llmfe.setup({})
 assert(mapped(',a') == shadow)
 vim.keymap.del('n', ',a')
 for _, option in ipairs({
-  { timeout = 0 },
-  { context_bytes = -1 },
-  { max_bytes = false },
-  { max_files = 1.5 },
+  { unknown = true },
+  { discovery = 0 },
+  { timeout = 120000 },
+  { context_bytes = 0 },
+  { max_bytes = 262144 },
+  { max_files = 50 },
+  { review = { max_rounds = 20 } },
+  { review = { max_corrections = 2 } },
+  { review = { unknown = true } },
+  { memory = { unknown = true } },
+  { verification = { checks = {}, unknown = true } },
+  { verification = { checks = { { name = 'test', command = { 'test' }, unknown = true } } } },
   { memory = { compact = 'each' } },
   { model = 42 },
   { fast = 'yes' },
@@ -42,7 +50,7 @@ local adapter = {
 llmfe.setup({
   key = ',g',
   provider = adapter,
-  context_bytes = 0,
+  discovery = false,
   memory = {
     persist = false,
     instructions = 'Keep public names',

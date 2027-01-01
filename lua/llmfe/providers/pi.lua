@@ -5,6 +5,9 @@ local driver = { effort = true, workspace_key = 'pi' }
 function driver.command(c, req)
   local cfg = c.config
   local argv = vim.deepcopy(cfg.command or { 'pi' })
+  local system = req.system .. (req.session_schema and '\n' .. vim.json.encode({ schema = req.session_schema }) or '')
+  local path = c:prompt_file(system)
+  if not path then return nil, 'workspace' end
   vim.list_extend(argv, {
     '--mode',
     'rpc',
@@ -16,7 +19,7 @@ function driver.command(c, req)
     '--no-context-files',
     '--no-themes',
     '--system-prompt',
-    req.system .. (req.session_schema and '\n' .. vim.json.encode({ schema = req.session_schema }) or ''),
+    path,
   })
   if not cfg.memory or cfg.memory.persist then
     local dir = c.cwd .. '/sessions'

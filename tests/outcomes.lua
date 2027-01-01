@@ -9,7 +9,7 @@ local callbacks = {}
 local config = {
   root = root,
   key = ',a',
-  context_bytes = 0,
+  discovery = false,
   memory = { persist = false },
   provider = { request = function(req, reply) callbacks[req.instruction] = reply end },
 }
@@ -36,20 +36,18 @@ end
 local bar = vim.o.statusline
 llmfe.setup(config)
 
--- Run every scheduled UI expiry without waiting for provider timeouts.
+-- Exercise every scheduled expiry, including while a request is pending.
 local later, defer = {}, vim.defer_fn
 vim.defer_fn = function(callback, ms)
-  if ms < 10000 then
-    later[#later + 1] = { callback, ms }
-    return
-  end
-  return defer(callback, ms)
+  later[#later + 1] = { callback, ms }
 end
 local function expire()
   for _, item in ipairs(later) do item[1]() end
   later = {}
 end
 local done = start('unchanged')
+expire()
+assert(llmfe.status().running == 1)
 at(3)
 done(nil, { edits = {} })
 phase('idle')
@@ -60,11 +58,11 @@ done = start('failure')
 assert(not screen(1):find('∅', 1, true))
 has('⠹ 1')
 at(2)
-done('timeout')
+done('offline')
 phase('error')
 expire()
-has('! timeout', 3)
-has('! timeout')
+has('! offline', 3)
+has('! offline')
 at(3)
 feed(',a<C-U>again<CR>')
 wait(function() return callbacks.again end)

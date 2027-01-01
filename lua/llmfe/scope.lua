@@ -125,8 +125,7 @@ function M.allowed(root, path, exclude, new)
 end
 
 -- Match nvim_buf_get_lines: preserve blank lines, omit one terminal newline.
-function M.read(path, limit, bind_absent)
-  limit = limit or 8 * 1024 * 1024
+function M.read(path, bind_absent)
   local info = uv.fs_lstat(path)
   if info and bind_absent then return nil, 'exists' end
   if not info and not bind_absent then return nil, 'missing' end
@@ -136,7 +135,6 @@ function M.read(path, limit, bind_absent)
   if buf > 0 and api.nvim_buf_is_loaded(buf) and api.nvim_buf_get_name(buf) == path then
     if vim.bo[buf].buftype ~= '' then return nil, 'buffer' end
     if vim.bo[buf].binary then return nil, 'binary' end
-    if api.nvim_buf_get_offset(buf, api.nvim_buf_line_count(buf)) > limit + 1 then return nil, 'max_bytes' end
     local lines = api.nvim_buf_get_lines(buf, 0, -1, true)
     for _, line in ipairs(lines) do
       if line:find('\n', 1, true) then return nil, 'binary' end
@@ -144,9 +142,6 @@ function M.read(path, limit, bind_absent)
     text = table.concat(lines, '\n')
   else
     if not info then return nil, 'missing' end
-    -- A normalized byte can span CRLF. Count the BOM and final CRLF here,
-    -- then enforce the exact budget after newline normalization.
-    if info.size > 2 * limit + 5 then return nil, 'max_bytes' end
     local fd = uv.fs_open(path, (uv.constants.O_NONBLOCK or 0) + uv.constants.O_RDONLY, 0)
     if not fd then return nil, 'read' end
     local stat = uv.fs_fstat(fd)
@@ -159,7 +154,6 @@ function M.read(path, limit, bind_absent)
     if text:find('\r\n', 1, true) then text = text:gsub('\r\n', '\n') end
     if text:sub(-1) == '\n' then text = text:sub(1, -2) end
   end
-  if #text > limit then return nil, 'max_bytes' end
   if not M.is_text(text) then return nil, 'binary' end
   return text
 end
@@ -214,7 +208,7 @@ local function ignored(root, name, rules, git, hidden)
         local path = vim.fs.joinpath(dir, file)
         local exists = uv.fs_lstat(path)
         if exists or vim.fn.bufloaded(path) == 1 then
-          local data = M.read(path, 1024 * 1024, not exists)
+          local data = M.read(path, not exists)
           if not data then
             rules[dir] = false
             return true
@@ -245,7 +239,7 @@ local function ignored(root, name, rules, git, hidden)
 end
 M.ignored = ignored
 
-local function add_unsaved(plan, limit, include, deny, seen, cb)
+local function add_unsaved(plan, include, deny, seen, cb)
   local dotgit = vim.fs.joinpath(plan.root, '.git')
   local git = vim.fn.executable('git') == 1
     and ((uv.fs_lstat(dotgit) or {}).type == 'file' or uv.fs_stat(dotgit .. '/HEAD'))
@@ -274,7 +268,6 @@ local function add_unsaved(plan, limit, include, deny, seen, cb)
   local function finish(skip)
     for _, candidate in ipairs(candidates) do
       if not skip[candidate.relative] then
-        if #plan.targets >= limit then return cb('max_files') end
         table.insert(plan.targets, candidate)
       end
     end
@@ -290,7 +283,6 @@ local function add_unsaved(plan, limit, include, deny, seen, cb)
       cwd = plan.root,
       stdin = table.concat(names, '\0') .. '\0',
       stderr = false,
-      timeout = 2000,
     },
     vim.schedule_wrap(function(result)
       if result.code > 1 or result.signal ~= 0 then return cb('read') end
@@ -307,7 +299,7 @@ end
 
 -- Stream NUL-delimited file names. Do not pass positive globs to rg: they
 -- would override repository ignore rules.
-local function discover(plan, limit, include, deny, cb)
+local function discover(plan, include, deny, cb)
   local cmd = { 'rg', '--no-config', '--files', '--null', '--no-follow' }
   if vim.fn.executable('rg') == 0 then
     if not uv.fs_stat(plan.root .. '/.git') or vim.fn.executable('git') == 0 then return cb('rg') end
@@ -331,11 +323,6 @@ local function discover(plan, limit, include, deny, cb)
         local path = vim.fs.joinpath(plan.root, name)
         if M.allowed(plan.root, path, plan.exclude) then
           seen[name] = true
-          if #plan.targets >= limit then
-            failure = 'max_files'
-            if proc then proc:kill(15) end
-            return
-          end
           table.insert(plan.targets, { path = path, relative = name, kind = 'file' })
         end
       end
@@ -349,13 +336,12 @@ local function discover(plan, limit, include, deny, cb)
       cwd = plan.root,
       stdout = consume,
       stderr = false,
-      timeout = 5000,
     },
     vim.schedule_wrap(function(result)
       if stopped then return end
       if failure then return cb(failure) end
       if result.code > 1 or result.signal ~= 0 then return cb('read') end
-      proc = add_unsaved(plan, limit, include, deny, seen, cb)
+      proc = add_unsaved(plan, include, deny, seen, cb)
     end)
   )
   if not ok then return cb('read') end
@@ -376,8 +362,6 @@ function M.resolve(config, origin, instruction, cb)
     local spec, err = require('llmfe.scope_parse')(instruction)
     if not spec then return finish(err) end
     if spec.kind == 'selection' and origin.selected == false then spec.kind = 'file' end
-    local limit = config.max_files or 50
-    if type(limit) ~= 'number' or limit < 1 or limit % 1 ~= 0 then return finish('max_files') end
     local exclude = M.exclusions(config.exclude, spec.exclude)
     if not exclude then return finish('scope') end
     local plan = {
@@ -392,7 +376,7 @@ function M.resolve(config, origin, instruction, cb)
     local include, deny = compile(plan.include), compile(plan.exclude)
     if not include or not deny then return finish('scope') end
     if #include > 0 then
-      cancel_scan = discover(plan, limit, include, deny, finish)
+      cancel_scan = discover(plan, include, deny, finish)
       return
     end
     local path = origin.path

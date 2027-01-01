@@ -17,7 +17,7 @@ local function select_model(config, models)
       match = m
     end
   end
-  if not match then return nil, 'model' end
+  if not match then return nil, 'missing' end
   local ref = { providerID = match.providerID, id = match.id, variant = config.effort }
   if not config.effort then return ref end
   for _, variant in ipairs(match.variants or {}) do
@@ -69,8 +69,25 @@ local function new_server()
     if not next(server.clients) then shutdown('stopped') end
   end
 
+  function server.release_startup(reason)
+    if not server.proc or server.url then return end
+    -- A sibling awaiting the URL or /info still needs this handshake.
+    for other in pairs(server.clients) do
+      if other.proc == server.proc then return end
+    end
+    shutdown(reason)
+  end
+
   function server.check()
     if server.proc and not server.proc:alive() then shutdown('exit') end
+  end
+
+  function server.abandon(client, reason)
+    -- Replace an unresponsive child only when it is ours alone.
+    if server.proc and vim.tbl_count(server.clients) == 1 then
+      return shutdown(reason)
+    end
+    client.disconnect(reason)
   end
 
   function server.connect(client, config, cwd)
@@ -97,7 +114,6 @@ local function new_server()
       server.cancel = http.request({
         url = msg.url .. '/api/info',
         headers = headers,
-        timeout = config.timeout,
         method = 'GET',
       }, function(problem, info)
         if child ~= server.proc then return end
@@ -122,6 +138,8 @@ local function new_server()
         OPENCODE_CONFIG_CONTENT = vim.json.encode({ permissions = { deny } }),
       },
       on_message = ready,
+      -- Once the URL arrives, replies use HTTP exclusively.
+      stdout_done = function() return server.cancel or server.url end,
       on_error = function(reason)
         if child == server.proc then shutdown(reason) end
       end,
@@ -166,19 +184,27 @@ local function adapter(server)
 
   local function disconnect(reason)
     serial = serial + 1
-    if cancel_http and not (server.url and job and job.interrupting) then cancel_http() end
+    if cancel_http then
+      if server.url and job and job.interrupting and reason == 'stopped' then
+        -- Let an in-flight interrupt reach the server when a fork stops.
+        vim.defer_fn(cancel_http, 2500)
+      else
+        cancel_http()
+      end
+    end
     if server.url and session and job and job.submitted and not job.interrupting then
       -- Stopping one fork must interrupt its own turn without killing siblings.
-      http.request({
+      local cancel = http.request({
         url = server.url .. '/api/session/' .. session .. '/interrupt',
         headers = server.headers,
         method = 'POST',
-        timeout = math.min(2500, config.timeout or 2500),
       }, function() end)
-      desired = nil
+      vim.defer_fn(cancel, 2500)
     end
+    if job and job.submitted then desired = nil end
     release_session()
     client.proc, model, cancel_http = nil, nil, nil
+    server.release_startup(reason)
     finish(reason)
   end
   client.disconnect = disconnect
@@ -189,7 +215,6 @@ local function adapter(server)
     cancel_http = http.request({
       url = server.url .. '/api/' .. path,
       headers = server.headers,
-      timeout = config.timeout,
       method = method,
       body = body,
     }, function(err, result, status)
@@ -234,7 +259,7 @@ local function adapter(server)
           )
         end)
       else
-        api('GET', path .. '?order=desc&limit=16', nil, function(reply, read_err)
+        api('GET', path .. '?order=desc', nil, function(reply, read_err)
           if read_err then return finish(read_err) end
           finish(proposal(reply.data, id))
         end)
@@ -298,34 +323,42 @@ local function adapter(server)
     end)
   end
 
-  -- /model is a snapshot and may initially contain only built-in providers.
-  -- Retry discovery only. Never replay a user prompt.
-  local function discover(delay)
+  -- /model can return the same partial snapshot for as long as plugins
+  -- are loading. For a location-scoped catalog, OpenCode publishes plugin
+  -- results after activation. Re-read the catalog once they are available.
+  local function discover(settled)
     api('GET', config.model and 'model' or 'model/default', nil, function(result, err)
       if err then return disconnect(err) end
       local models = result.data
       if not config.model then models = type(models) == 'table' and { models } or {} end
+      if not vim.islist(models) then return disconnect('protocol') end
       local selected, reason = select_model(config, models)
       if selected then
         model = selected
         return open_session()
       end
-      if reason ~= 'model' or delay > math.min(1000, (config.timeout or 120000) / 3) then
-        return disconnect(reason)
-      end
+      if reason ~= 'missing' then return disconnect(reason) end
+      if settled then return disconnect('model') end
       local old = job
-      vim.defer_fn(function()
-        if job ~= old then return end
-        if job.cancelled then return disconnect('cancelled') end
-        discover(delay * 2)
-      end, delay)
+      local function poll()
+        vim.defer_fn(function()
+          if job == old then discover() end
+        end, 250)
+      end
+      if not result.location then return poll() end
+      api('GET', 'plugin', nil, function(plugins, issue)
+        if issue then return disconnect(issue) end
+        if not vim.islist(plugins.data) then return disconnect('protocol') end
+        if #plugins.data == 0 then return poll() end
+        discover(true)
+      end)
     end)
   end
 
   function client.ready()
     if job.cancelled then return finish('cancelled') end
     if model or (not config.model and not config.effort) then return open_session() end
-    discover(60)
+    discover()
   end
 
   function a.fork() return adapter(server) end
@@ -366,7 +399,10 @@ local function adapter(server)
       return cb('cancelled')
     end
     if not job or not job.request or job.request.id ~= id then return end
-    if process.interrupt(job, config.timeout, disconnect) and job.admitted then interrupt() end
+    if not job.submitted then return disconnect('cancelled') end
+    if process.interrupt(job, function(reason) server.abandon(client, reason) end) and job.admitted then
+      interrupt()
+    end
   end
 
   function a.compact(decisions, cb)

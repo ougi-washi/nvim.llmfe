@@ -20,6 +20,70 @@ function Workspace:refresh()
   if not self.group.suspended then locator.refresh(self) end
 end
 
+-- A review started in another file may temporarily put a refinement over
+-- this buffer's unfinished request. Resume the newest remaining draft.
+function Workspace:remove_draft(edit)
+  for i = #self.drafts, 1, -1 do
+    if self.drafts[i] == edit then return table.remove(self.drafts, i) end
+  end
+end
+
+function Workspace:draft_for(buf)
+  for i = #self.drafts, 1, -1 do
+    local edit = self.drafts[i]
+    if edit.draft.source == buf then return edit end
+  end
+end
+
+-- A switch out of an Insert-mode prompt otherwise moves the destination
+-- cursor back one character when Neovim returns to Normal mode.
+local function leave_insert()
+  if not vim.fn.mode():match('^[iR]') then return end
+  local win, cursor = api.nvim_get_current_win(), api.nvim_win_get_cursor(0)
+  api.nvim_create_autocmd('InsertLeave', {
+    buffer = api.nvim_get_current_buf(),
+    once = true,
+    callback = function()
+      if api.nvim_get_current_win() == win then api.nvim_win_set_cursor(win, cursor) end
+    end,
+  })
+  vim.cmd('stopinsert')
+end
+
+-- A hidden prompt keeps its original selection, review and scratch buffer.
+-- Reconcile after Neovim has finished changing windows and buffers.
+function Workspace:sync_prompt()
+  if self.group.suspended then return end
+  for i = #self.drafts, 1, -1 do
+    local edit = self.drafts[i]
+    if not api.nvim_buf_is_loaded(edit.draft.source) then
+      edit:reset()
+    elseif not api.nvim_buf_is_loaded(edit.draft.buf) then
+      edit.draft.cancel()
+    end
+  end
+  local front = self.front
+  if front.phase == 'prompt' then
+    if front.draft.sync() then return end
+    if front.draft then
+      front.phase = 'draft'
+      if front.hunks then front.view:clear() end
+      self.front = self:available()
+    end
+  end
+  local edit = self:draft_for(api.nvim_get_current_buf())
+  if not edit or edit.phase ~= 'draft' then
+    if front.phase == 'draft' then leave_insert() end
+    return
+  end
+  if self.front.phase == 'switching' or self.front.phase == 'review' then return end
+  self.front:pause()
+  self.front = edit
+  if edit.hunks then edit:display(edit.issue) end
+  edit.phase = 'prompt'
+  edit.draft.resume()
+end
+
 function Workspace:started(edit)
   if self.failure and edit.origin and self.failure.root == edit.origin.root then self.failure = nil end
   if not edit.order then
@@ -59,6 +123,8 @@ function Workspace.new(config)
     sequence = 0,
     submitted = 0,
     edits = {},
+    prompts = {},
+    drafts = {},
     reports = {},
     inspections = {},
     rollbacks = {},
@@ -72,6 +138,20 @@ function Workspace.new(config)
     api.nvim_create_autocmd(events, { group = group, callback = function() fn(self.front) end })
   end
   on({ 'BufLeave', 'WinLeave', 'InsertEnter', 'FocusLost' }, Editor.pause)
+  on('BufLeave', function(edit)
+    if edit.phase == 'prompt' and edit.view.buf == api.nvim_get_current_buf() then
+      edit.view:restore_options()
+    end
+  end)
+  local scheduled = false
+  on({ 'BufEnter', 'WinEnter', 'BufWinEnter', 'WinClosed', 'BufUnload' }, function()
+    if scheduled or not next(self.drafts) then return end
+    scheduled = true
+    vim.schedule(function()
+      scheduled = false
+      self:sync_prompt()
+    end)
+  end)
   on({ 'CursorMoved', 'CursorMovedI', 'TextChanged' }, Editor.focus_changed)
   on('BufEnter', function()
     if not self.next_review then return end
@@ -117,7 +197,8 @@ function Workspace:at_cursor(phase)
   local best
   for _, edit in ipairs(self.edits) do
     if
-      (edit.phase ~= 'idle' or edit.outcome)
+      edit.phase ~= 'draft'
+      and (edit.phase ~= 'idle' or edit.outcome)
       and (not phase or edit.phase == phase)
       and pointed(edit, buf, pos[1] - 1, pos[2])
     then
@@ -134,14 +215,19 @@ function Workspace:current()
   if near then return near end
   if self.front.phase ~= 'idle' then return self.front end
   for _, edit in ipairs(self.edits) do
-    if edit.phase ~= 'idle' then return edit end
+    if edit.phase ~= 'idle' and edit.phase ~= 'draft' then return edit end
   end
   return self.front
 end
 
 function Workspace:invoke(instruction, explicit, command)
+  if next(self.drafts) then self:sync_prompt() end
   local front = self.front
-  if front.phase == 'switching' or front.phase == 'prompt' then return end
+  if front.phase == 'switching' then return end
+  if front.phase == 'prompt' then
+    if front.draft.source == api.nvim_get_current_buf() then front.draft.resume() end
+    return
+  end
   front:focus_changed()
   if self.has_markers then self:refresh() end
   local plain = not explicit and vim.fn.mode() == 'n'
@@ -178,8 +264,8 @@ function Workspace:reset(all)
     self:stop_checks()
     self.group.suspended = true
     for _, edit in ipairs(self.edits) do edit:reset() end
+    for _, edit in ipairs(self.edits) do edit.session:cancel() end
     self.group.suspended = false
-    for _, edit in ipairs(self.edits) do edit.session:drain() end
     self:refresh()
   else
     self.front:focus_changed()
@@ -188,6 +274,10 @@ function Workspace:reset(all)
       local root = require('llmfe.scope').root(api.nvim_get_current_buf(), self.config)
       local report = root and self.inspections[root]
       if report then self:stop_checks(root, report.id) end
+      if current.session.compacting and current.session.root == root then
+        current.session:disconnect()
+        current.session:drain()
+      end
     end
     current:reset()
   end
@@ -216,6 +306,7 @@ function Workspace:forget()
     if origin and origin.root == root then edit:reset(true) end
   end
   for _, edit in ipairs(self.edits) do edit.session:detach(root) end
+  self.prompts[root] = nil
   self.reports[root] = nil
   self.inspections[root], self.rollbacks[root] = nil, nil
   self:stop_checks(root)

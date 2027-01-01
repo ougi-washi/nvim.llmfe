@@ -16,7 +16,7 @@ function provider.request(request, cb)
   assert(target.text == 'begin\nreturn name\nend' and target.line == nil, vim.inspect(target))
   cb(nil, { edits = { { target = target.id, before = 'name', after = 'id' } } })
 end
-llmfe.setup({ root = root, provider = provider, context_bytes = 0, memory = { persist = false } })
+llmfe.setup({ root = root, provider = provider, discovery = false, memory = { persist = false } })
 api.nvim_win_set_cursor(0, { 3, 0 })
 local tick = vim.b.changedtick
 vim.cmd('LLMFE rename')

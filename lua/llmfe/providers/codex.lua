@@ -77,8 +77,13 @@ local function transport()
   local proc, argv, waiting
   local serial, pending = 0, {}
 
+  function s.starting(client) return waiting and waiting[client] end
+
   function s.clear(client, interrupt)
-    if waiting then waiting[client] = nil end
+    if waiting then
+      waiting[client] = nil
+      if not next(waiting) then return s.disconnect('cancelled') end
+    end
     for id, entry in pairs(pending) do
       if entry.owner == client then
         if interrupt then
@@ -190,8 +195,8 @@ local function adapter(server)
     local old, id = job, session
     if not old then return end
     process.settled(old)
-    server.clear(client)
     job = nil
+    server.clear(client)
     if old.cancelled then
       err, output = 'cancelled', nil
     end
@@ -420,7 +425,8 @@ local function adapter(server)
       return cb('cancelled')
     end
     if not job or not job.request or job.request.id ~= id then return end
-    if process.interrupt(job, config.timeout, abandon) then interrupt() end
+    if server.starting(client) then return finish('cancelled') end
+    if process.interrupt(job, abandon) then interrupt() end
   end
 
   function a.compact(decisions, cb)

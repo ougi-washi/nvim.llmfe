@@ -21,7 +21,6 @@ function M.new()
       method = body and 'POST' or 'GET',
       url = url .. path,
       body = body,
-      timeout = cfg.timeout,
     }, function(err, response)
       if job ~= owner then return end
       if err then return finish(err) end
@@ -34,8 +33,7 @@ function M.new()
     local schema = req.schema
     local system = req.system
     if schema and schema.properties and schema.properties.findings then
-      -- Local constrained decoders can spend most of a small model's
-      -- output budget filling every optional field on every lookup.
+      -- Let constrained decoders omit unused metadata on lookups.
       schema = vim.tbl_extend('force', schema, {
         required = schema.properties.queries and { 'edits', 'queries' } or { 'edits' },
       })

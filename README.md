@@ -56,11 +56,11 @@ make demo     # Neovim 0.12+ · offline · deterministic edits
 ## Keys
 
 ```text
-╭ ❯ ────────────────────────────────────────────────╮
-│ Simplify the selected function                    │
-│ Keep the public signature                         │
-│ Use these examples …                              │
-╰────────── ↵ send   ⇧↵ / ^J ↲   ^V paste   Esc × ─╯
+╭ ❯ ────────────────────────────────────────────────────────────╮
+│ Simplify the selected function                                │
+│ Keep the public signature                                     │
+│ Use these examples …                                          │
+╰────────── ↵ send   ⇧↵ / ^J ↲   ↑↓ history   ^V paste   Esc × ─╯
 ```
 
 3 rows → grow to 10 → scroll · paste keeps line breaks · Enter sends
@@ -69,10 +69,12 @@ make demo     # Neovim 0.12+ · offline · deterministic edits
 |---|---|
 | `,a` | Whole live file → instruction |
 | `v` / `V` → `,a` | Exact characters / lines → instruction |
+| `↑` / `↓` in prompt | Move through text, including wrapped rows · Up in an empty prompt recalls sent prompts and unsent drafts |
+| Switch buffers | Keep a separate open draft per buffer · return to resume at the same cursor and selection |
 | `Shift-Enter` / `Ctrl-J` | New line · use `Ctrl-J` if your terminal sends Enter for both |
 | `Ctrl-V` / terminal paste | System clipboard / terminal paste shortcut, usually `Ctrl-Shift-V` |
 | `Ctrl-R` then register | Paste a Neovim register |
-| `Esc` in prompt | Cancel draft · keep existing review |
+| `Esc` in prompt | Close without sending · keep draft in history and preserve any review |
 | `Enter` in prompt | Submit · confirm inferred scope |
 | `+ scope` · path and lines | Enter approves this range · Backspace declines · Esc pauses |
 | `Enter` ↵ ✓ | Apply whole change → next |
@@ -93,7 +95,18 @@ make demo     # Neovim 0.12+ · offline · deterministic edits
 | `:LLMFERollback` | Revert the last reviewed group across buffers · refuses changed or locked sources |
 | `:LLMFE!` | Cancel current request · discard its remaining proposals |
 | `:LLMFE! all` | Cancel all requests · discard all remaining proposals |
-| `:LLMFEForget` | Clear project record, retrieved ranges and cache · detach provider session |
+| `:LLMFEForget` | Clear project record, prompt history, retrieved ranges and cache · detach provider session |
+
+Prompt history stays in memory for this Neovim session, separately for each project.
+Browsing restores only the text. Press Enter to send it for the current selection or review.
+When you switch buffers, the open draft stays with its source, including the cursor
+and selection. A refinement opened on the same file keeps the earlier draft intact.
+
+- **Codex and other providers** — Up and Down browse history in an empty prompt
+  or at either end of an unchanged history entry. Once you edit it, the arrows move within the text.
+- **OpenCode** — Up browses older entries at the start of the prompt. Down browses
+  newer entries at the end and returns to the draft you started with. Editing a recalled
+  entry keeps the arrows inside that text.
 
 ```text
 2/5   ↵ ✓   ⌫ ✗   ,a ↻   Pg↑↓ 1/4   Esc ⏸
@@ -124,7 +137,7 @@ preview / reject    extmarks only
 | `◆ 3` · green tint | Waiting changes · `LlmfeReady` · origin and destination |
 | `●` | Later change in the expanded review |
 | `∅ 0` | No changes · until next request |
-| `! timeout` | Retry at the marked line with `,a` · dismiss with `:LLMFE!` |
+| `! provider` | Retry at the marked line with `,a` · dismiss with `:LLMFE!` |
 | `✓ 3   ✗ 1` | Reviewed · 3 seconds |
 
 ```text
@@ -147,6 +160,16 @@ conflict    unrelated changes move anchors · overlapping edits rechecked
 ```
 
 ## Project context · on by default
+
+LLMFE sends each request in full. The provider's context window and service
+limits still apply. Investigation and correction can continue while the model
+makes progress. Use `:LLMFE!` to cancel the current request or `:LLMFE! all`
+to stop all requests, including queued work.
+
+Set `discovery = false` to disable automatic context, `#path` references and
+model lookups. The plugin still checks permissions and validates edits against
+the full local file. Reviewers receive only the editable ranges in this mode.
+The plugin reuses a selection's previous decisions only when that selection matches.
 
 ```text
 ,a  →  ❯ instruction  ↵
@@ -176,18 +199,17 @@ conflict    unrelated changes move anchors · overlapping edits rechecked
 
 ```text
 ! context   unresolved lookup or changed permissions → ,a retry
-! timeout   investigation deadline reached           → ,a retry
 ! ↔ 2       linked changes                            → review both
 ! stale     source changed                           → ,a refresh
 ! failed    required check failed                     → :LLMFEReport
 ```
 
-| Evidence | Limits |
+| Evidence | Behavior |
 |---|---|
 | Project search | Ranked by identity, frequency, active edits, dependency distance, syntax and language-service evidence |
 | LSP | Attached servers · supported definition, declaration, implementation, reference, call and type hierarchy operations |
-| Fallback | Inferred lexical matches · bounded graph traversal · no claim of complete symbol resolution |
-| Git | Current permitted files up to 256 KiB · ordinary local `.git` directory · no deleted paths, alternates or external diff drivers |
+| Fallback | Inferred lexical matches · dependency traversal with cycle detection · no claim of complete symbol resolution |
+| Git | Permitted current files · ordinary local `.git` directory · no deleted paths, alternates or external diff drivers |
 | Provenance | `require("llmfe").context()` → path, range, source revision, digest, retrieval reason |
 | Resume | Replay interrupted lookups through current permissions · changed sources invalidate retained evidence |
 
@@ -197,7 +219,7 @@ conflict    unrelated changes move anchors · overlapping edits rechecked
 low risk       reconstruct → local checks → self-review
 higher risk    + fresh review on an isolated conversation when supported
 defect         evidence → revised proposal → repeat checks and reviews
-stop           repeated defect / repeated proposal / limit / deadline
+stop           completed review / failure / repeated cycle / cancellation
 approval       + path:line–last   ↵ ✓   ⌫ ✗   Esc ⏸
 ```
 
@@ -210,7 +232,7 @@ approval       + path:line–last   ↵ ✓   ⌫ ✗   Esc ⏸
 | Execution | Discovery only by default · [authorized checks, cases, performance and isolation](doc/verification.md) |
 | Independent review | Codex, OpenCode, Gemini ACP, local HTTP · original request, constraints, evidence, before/after · no generator rationale |
 | Single-stream providers | Pi and Claude report fresh review unavailable · `"required"` blocks preview |
-| Large selections | Full-file validation stays local · reviewer receives scoped replacements when surrounding code exceeds the budget |
+| Selections | Complete files for review with discovery enabled · only approved ranges are editable |
 | After decisions | Recheck actual accepted text · failed final checks stay visible · manual rollback available when sources still match |
 | Cost | Extra review and correction turns consume time and model tokens |
 
@@ -252,7 +274,7 @@ inferred relationships and passing tests carry no formal correctness guarantee.
 | Paths | Root-relative · no symlinks · existing parent for new files |
 | Editable globs | `rg` or Git · ignored files skipped |
 | Multiline | Scope on line 1 · later lines stay literal · quote a standalone bare path, e.g. `@"Makefile"` |
-| `#path` | Read-only literal · counts toward context budget |
+| `#path` | Complete read-only file · requires discovery |
 | `!glob` / `exclude` | Wins over editable targets and new context |
 | Inferred scope | Recognized file-type suffixes · editable confirmation |
 | Unsupported | Blockwise selection · file deletion / rename · auto-checkout · auto-save |
@@ -268,14 +290,9 @@ require("llmfe").setup({
   fast = nil,        -- Codex · inherit speed
   root = nil,        -- path or function(bufnr) → path
   exclude = { "**/vendor/**", "**/generated/**", "**/.env*" },
-  max_files = 50,
-  max_bytes = 262144,
-  context_bytes = 32768, -- retrieved text per round · 0 disables discovery and lookups
-  timeout = 120000,      -- ms · one deadline across all investigation rounds
+  discovery = true,
   review = {
     independent = "auto", -- "auto" | "always" | "required" | false
-    max_corrections = 2,
-    max_rounds = 20,
   },
   verification = false,  -- opt in with trusted verification.checks
   memory = {
@@ -286,6 +303,11 @@ require("llmfe").setup({
   },
 })
 ```
+
+Unsupported setup options raise an error. The optional sandboxed verification
+commands have their own [resource protections](doc/verification.md).
+The first request after this upgrade starts a fresh provider conversation.
+Subsequent restarts can resume sessions with the same provider settings and permissions.
 
 ## Providers
 
@@ -307,7 +329,7 @@ session    lazy start → reuse → VimLeave → stop → resume when available
 projects   Codex / OpenCode / Pi / Gemini → one process · separate sessions
            Claude → process restart on project switch
 memory     stdpath("state")/llmfe/ · private project JSON · 32 recent decisions
-           edit excerpts · conditions · verified checks · unresolved findings
+           reviewed edits · conditions · verified checks · unresolved findings
            file references · fingerprints · session IDs · 5 interrupted query plans
 review     ≥1 acceptance → reconcile live edits → compact once
 cache      in-memory source cache · 8 MiB / 512 files · recheck before reuse
@@ -322,8 +344,9 @@ cache      in-memory source cache · 8 MiB / 512 files · recheck before reuse
 | Project reads | Skip ignored / excluded paths, symlinks, binary files and common credential files |
 | Embedded secrets | Best-effort detection · add sensitive paths to `exclude` |
 | Local records | `memory.persist = false` → no plugin decision file |
+| Pi and Claude | A private temporary file holds system instructions for the lifetime of the CLI process |
 | Provider history | Provider retention settings apply · exclusions affect new input |
-| Native compaction | May use additional model tokens |
+| Native compaction | Rechecks decision and reference permissions before sending · may use additional model tokens |
 
 ## Custom Lua adapter
 
@@ -352,14 +375,17 @@ require("llmfe").setup({
 
 ```text
 Trusted Lua only · no file writes, shell or model tools
-caps      review=true opts into staged review · edits-only callbacks remain unverified
+features  review=true opts into staged review · edits-only callbacks remain unverified
           history · incremental · structured · parallel · cancellation · effort
-          optional input_bytes → serialized input limit · lowest-ranked context evicted first
 stage     generate | correct | self_review | independent_review
 before    unique exact match · empty only for empty target
 insert    include an unchanged anchor in before and after
 response  all edits validated before preview · no overlapping matches
 ```
+
+Decisions that share an instruction or reference list store it once.
+`instruction_from` and `references_from` point to the earlier decision containing
+the full value, numbered from 1 within the same array.
 
 ### Optional read-only queries
 
@@ -382,14 +408,14 @@ response  all edits validated before preview · no overlapping matches
 | `consumers` / `dependencies` | Incoming / outgoing relationships for `query` |
 | `history` | Permitted file `path` · optional symbol or line |
 | `read` | File `path` · one-based `line` · `count` lines, 0 to end |
-| `expand` | File `path` · center `line` · `count` lines either side, default 50 |
+| `expand` | File `path` · enclosing syntax at `line`, otherwise `count` lines either side or the full file for 0 |
 
 ```text
-batch       ≤8 parallel queries · shared context_bytes · duplicates skipped
+batch       parallel queries · duplicates skipped · results in request order
 round       same req.id → next req.round → results in decoded req.prompt
 paths       root-relative · optional subtree for find / search / references
-pages       automatic growth within budget · explicit count ≤64 → offset = next_offset
-file pages  read from next_line · next_offset in bytes within that line
+pages       all matches by default · explicit count → offset = next_offset
+file pages  optional line count → resume from next_line · offset in bytes within the first line
 proposal    edits or queries · additional fields below · req.schema contains exact enums
 status      complete | partial | blocked | invalid | unverified
 risk        low | uncertain | high

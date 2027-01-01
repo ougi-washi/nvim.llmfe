@@ -6,7 +6,10 @@ local function write(path, lines)
   assert(vim.fn.writefile(lines, root .. '/' .. path) == 0)
 end
 
-write('Makefile', { 'test:', '\ttouch unexpected', 'lint:', '\tfalse' })
+local manifest = { 'test:', '\ttouch unexpected', 'lint:', '\tfalse' }
+for _ = 1, 320 do manifest[#manifest + 1] = '#' .. ('x'):rep(420) end
+for i = 1, 40 do manifest[#manifest + 1] = 'verify' .. i .. ':' end
+write('Makefile', manifest)
 write('input', { 'disk' })
 write('consumer', { 'unchanged' })
 write('.gitignore', { 'ignored' })
@@ -44,6 +47,7 @@ end
 local absent = run()
 assert(absent.status == 'skipped' and not absent.required_failed)
 assert(vim.iter(absent.discovered):any(function(item) return item.kind == 'test' and item.path == 'Makefile' end))
+assert(#absent.discovered == 42 and absent.discovered[42].line == #manifest)
 print('ok - project checks discovered without execution')
 local skipped = run({ checks = { { name = 'unrelated', paths = { 'other/**' }, command = { 'false' } } } })
 assert(skipped.status == 'skipped' and not skipped.required_failed)
@@ -121,6 +125,13 @@ if open('input').read().strip() == 'unsaved':
   assert(unfiltered.required_failed and unfiltered.status == 'failed')
   local exact = run({ checks = { check_script('exact', "print('x' * 65536, end='')") } })
   assert(exact.status == 'passed', 'internal readiness marker counted as command output')
+  local warnings = run({ checks = { check_script('diagnostics', [[
+for i in range(40):
+    print('input:1: warning: ' + str(i) + ' ' + 'x' * 1100)
+print('input:1: error: password=private')
+print('ignored:1: error: excluded')
+]]) } })
+  assert(#warnings.diagnostics == 40 and warnings.diagnostics[40].message == 'warning: 39 ' .. ('x'):rep(1100))
   local suggested = check_script('examples', [[
 import json,os
 xs = json.load(open(os.environ['LLMFE_CASES']))

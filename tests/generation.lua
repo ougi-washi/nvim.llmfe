@@ -3,7 +3,7 @@ local replies = {}
 local config = {
   key = ',a',
   provider = { request = function(req, cb) replies[req.instruction] = cb end },
-  context_bytes = 0,
+  discovery = false,
   memory = { persist = false },
 }
 local function feed(keys) api.nvim_feedkeys(vim.keycode(keys), 'mx', false) end

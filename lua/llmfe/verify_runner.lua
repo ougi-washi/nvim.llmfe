@@ -60,7 +60,7 @@ function M.available(root)
 end
 
 local function safe_message(message)
-  if #message > 256 or message:find('[/\\%c]') or Project.sensitive(message) then return false end
+  if message:find('[/\\%c]') or Project.sensitive(message) then return false end
   local normalized = message:lower():gsub('[_%-]', '')
   for _, key in ipairs({ 'token', 'password', 'apikey', 'secret', 'authorization', 'credential' }) do
     if normalized:find(key .. '%s*[:=]') then return false end
@@ -71,8 +71,7 @@ end
 local function diagnostics(output, allowed, failed)
   local entries, seen = {}, {}
   for line in output:gmatch('[^\r\n]+') do
-    if #entries >= 12 then break end
-    if #line <= 1024 and scope.is_text(line) then
+    if scope.is_text(line) then
       line = line:gsub('\27%[[%d;?]*%a', ''):gsub('^/tmp/work/', ''):gsub('^%./', '')
       local path, row, col, message = line:match('^(.-):(%d+):(%d+):%s*(.+)$')
       if not path then path, row, message = line:match('^(.-):(%d+):%s*(.+)$') end

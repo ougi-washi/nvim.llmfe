@@ -6,13 +6,13 @@ local hunks = assert(patch.build({ target }, {
     { target = 'file_1', before = 'c', after = 'three' },
     { target = 'file_1', before = 'e', after = 'five' },
   },
-}, 4096))
+}))
 assert(#hunks == 3)
 assert(hunks[1].offset == 0 and hunks[2].offset == 2 and hunks[3].offset == 4)
 assert(hunks[1].old[1] == 'a' and hunks[3].variants[1][1] == 'five')
 print('ok - edits to independent hunks')
 local function invalid(proposal, reason)
-  local result, err = patch.build({ target }, proposal, 4096)
+  local result, err = patch.build({ target }, proposal)
   assert(not result and err == reason, vim.inspect({ result, err, reason }))
 end
 invalid('text', 'json')
@@ -40,5 +40,5 @@ invalid({
     { target = 'file_1', before = '', after = 'b' },
   },
 }, 'overlap')
-assert(#assert(patch.build({ target }, '{"edits":[]}', 4096)) == 0)
+assert(#assert(patch.build({ target }, '{"edits":[]}')) == 0)
 print('ok - strict all-or-nothing validation')

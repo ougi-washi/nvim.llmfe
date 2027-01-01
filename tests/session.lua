@@ -10,7 +10,7 @@ local adapter = {
   request = function(req, cb) cb(nil, '{"edits":[]}', 'example-id') end,
   cancel = function() cancelled = cancelled + 1 end,
 }
-local cfg = { provider = adapter, memory = { persist = false, compact = 'after_review' }, timeout = 1000 }
+local cfg = { provider = adapter, memory = { persist = false, compact = 'after_review' } }
 local s = sessions.new(cfg)
 for i = 1, 20 do
   s:request(root, { id = i }, function(err, proposal)
@@ -31,12 +31,14 @@ s:stop()
 print('ok - 20 requests, one provider, late cancellation')
 
 vim.env.XDG_STATE_HOME = root
+assert(vim.fn.writefile({ 'source' }, root .. '/src.a') == 0)
+assert(vim.fn.writefile({ 'skip' }, root .. '/skip.b') == 0)
 local resumed, compact_done, next_result
 function adapter.resume(id) resumed = id end
 function adapter.request(_, cb) cb(nil, { edits = {} }, 'persisted-session') end
 function adapter.compact(decisions, cb)
   local d = vim.json.decode(decisions)
-  assert(d[1].path == 'src.a' and d[1].accepted)
+  assert(#d == 65 and d[1].path == 'src.a' and d[1].accepted and d[65].path == 'skip.b')
   compact_done = cb
 end
 cfg.memory.persist = true
@@ -50,6 +52,7 @@ s:request(root, { id = 22 }, function(err)
   for _, d in ipairs(decisions) do
     s:record(root, d)
   end
+  for i = 3, 65 do decisions[i] = decisions[2] end
   s:finish(root, decisions)
 end)
 assert(vim.wait(500, function() return compact_done ~= nil end, 5))

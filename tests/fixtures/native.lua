@@ -14,7 +14,7 @@ local models = {
 }
 local function open(id)
   local a = require('llmfe.providers.' .. name).new()
-  local config = { root = vim.env.HOME, timeout = 8000, max_bytes = 262144 }
+  local config = { root = vim.env.HOME }
   if not vim.env.LLMFE_NATIVE_DEFAULTS then
     config.effort = name == 'codex' and 'low' or name ~= 'acp' and 'high' or nil
     config.fast = name == 'codex' or nil
@@ -42,8 +42,8 @@ local function edit(a, id)
   local plan = { targets = targets, instruction = marker .. ' replace 41 with 42' }
   local request = require('llmfe.prompt').build(id, plan, {}, {}, nil, {}, { results = {} })
   local output, session = await(function(cb) a.request(request, cb) end)
-  local parsed = assert(require('llmfe.lookup').decode(output, 262144))
-  local changes = assert(require('llmfe.patch').build(targets, parsed.proposal, 262144))
+  local parsed = assert(require('llmfe.lookup').decode(output))
+  local changes = assert(require('llmfe.patch').build(targets, parsed.proposal))
   assert(session and #changes == 1 and changes[1].variants[1][1] == 'return 42')
   return session
 end

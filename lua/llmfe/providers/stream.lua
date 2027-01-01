@@ -4,6 +4,18 @@ local process = require('llmfe.providers.process')
 local Client = {}
 Client.__index = Client
 
+-- Both CLIs read their system prompt from a file. Keep the full prompt
+-- out of argv. Pi reloads it when switching sessions, so its lifetime
+-- must match the child, including initialization and spawn failures.
+function Client:prompt_file(text)
+  local fd, path = vim.uv.fs_mkstemp(vim.fn.tempname() .. '.XXXXXX')
+  if not fd then return end
+  self.prompt_path = path
+  local written = vim.uv.fs_write(fd, text, 0)
+  local closed = vim.uv.fs_close(fd)
+  if written == #text and closed then return path end
+end
+
 function Client:send(frame)
   local sent, reason = self.proc:send(frame)
   if not sent then self:disconnect(reason) end
@@ -32,6 +44,10 @@ end
 
 function Client:disconnect(err)
   if self.proc then self.proc:stop() end
+  if self.prompt_path then
+    vim.uv.fs_unlink(self.prompt_path)
+    self.prompt_path = nil
+  end
   self.proc, self.ready, self.state = nil, false, {}
   self:done(err)
 end
@@ -59,8 +75,9 @@ function Client:request(req, cb)
     self.next_job = process.queue(self.job, self.next_job, function() self:request(req, cb) end, cb, req.id)
     return
   end
+  if self.proc and (not self.ready or not self.proc:alive()) then self:disconnect('exit') end
   self.job = { req = req, cb = cb }
-  if self.ready and self.proc and self.proc:alive() then
+  if self.proc then
     if self.state.activate then
       self.ready, self.state.activate = false, nil
       return self.driver.activate(self)
@@ -71,7 +88,7 @@ function Client:request(req, cb)
   if not self.cwd then return self:done('workspace') end
   self.state = {}
   local argv, env = self.driver.command(self, req)
-  if not argv then return self:done(env or 'command') end
+  if not argv then return self:disconnect(env or 'command') end
   local proc, err
   proc, err = process.spawn(argv, {
     cwd = self.cwd,
@@ -86,7 +103,7 @@ function Client:request(req, cb)
       if proc == self.proc then self:disconnect('exit') end
     end,
   })
-  if not proc then return self:done(err) end
+  if not proc then return self:disconnect(err) end
   self.proc = proc
   self.driver.initialize(self)
 end
@@ -99,7 +116,7 @@ function Client:cancel(id)
   end
   local job = self.job
   if not job or not job.req or job.req.id ~= id or job.cancelled then return end
-  process.interrupt(job, self.config.timeout, function(reason) self:disconnect(reason) end)
+  process.interrupt(job, function(reason) self:disconnect(reason) end)
   if self.ready then self.driver.cancel(self) end
 end
 

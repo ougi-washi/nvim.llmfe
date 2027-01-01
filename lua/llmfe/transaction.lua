@@ -180,7 +180,7 @@ end
 -- This closure retains neither the editor nor its conversation. Guard every
 -- participating buffer before the first write, and compensate on API failure.
 local function rollback(plan, records)
-  local policy = { root = plan.root, exclude = plan.exclude, max_bytes = plan.max_bytes }
+  local policy = { root = plan.root, exclude = plan.exclude }
   local used
   return function()
     if used then return nil, 'empty' end

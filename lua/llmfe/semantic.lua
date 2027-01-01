@@ -14,7 +14,7 @@ local hierarchy = {
   prepareTypeHierarchy = { { 'typeHierarchy/supertypes', 'inherited' }, { 'typeHierarchy/subtypes', 'subtype' } },
 }
 
-local function positions(project, origin, plan, symbol, count)
+local function positions(project, origin, plan, symbol)
   local span = origin.span
   if symbol or (plan.targets[1] and plan.targets[1].kind == 'file' and not plan.targets[1].revision) then
     span = nil
@@ -25,11 +25,11 @@ local function positions(project, origin, plan, symbol, count)
   for row = first, math.max(stop - 1, first) do
     local line = api.nvim_buf_get_lines(origin.buf, row, row + 1, false)[1] or ''
     local from = span and row == first and (span.col or 0) or 0
-    local to = span and not span.linewise and row == span.end_row and span.end_col or math.huge
+    local to = span and not span.linewise and row == span.end_row and span.end_col or #line
     for index, word in line:gmatch('()([%w_\128-\255]+)') do
       local col = index - 1
-      if (not symbol or word == symbol) and col + #word > from and col < to and #word <= 512 then
-        local score = math.min(48, #word)
+      if (not symbol or word == symbol) and col + #word > from and col < to then
+        local score = math.log(1 + #word)
         if plan.instruction:find(word, 1, true) then score = score + 60 end
         if (span or not plan.targets[1] or not plan.targets[1].text) and row == origin.row
           and col <= origin.col and col + #word >= origin.col then
@@ -48,7 +48,7 @@ local function positions(project, origin, plan, symbol, count)
     if a.row ~= b.row then return a.row < b.row end
     return a.col < b.col
   end)
-  return vim.list_slice(out, 1, count)
+  return out
 end
 
 local function location(project, raw, relation, score, symbol, spots, distance)
@@ -65,8 +65,8 @@ local function location(project, raw, relation, score, symbol, spots, distance)
     or item.targetSelectionRange or range
   local row = selected and selected.start and selected.start.line
   if type(row) ~= 'number' or row < 0 or row % 1 ~= 0 then return end
-  local first = range.start and range.start.line
-  local last = range['end'] and range['end'].line
+  local first = range and range.start and range.start.line
+  local last = range and range['end'] and range['end'].line
   if type(first) ~= 'number' or type(last) ~= 'number' or first >= last then
     first, last = nil, nil
   else
@@ -80,35 +80,35 @@ local function location(project, raw, relation, score, symbol, spots, distance)
 end
 
 local function run(project, buf, clients, points, symbol, done)
-  local queue, requests, spots, seen = {}, {}, {}, {}
-  local active, head, timer, closed = 0, 1, nil, false
-  local interrupt
-  local function finish(reason)
+  local queue, requests, spots, seen, detached = {}, {}, {}, {}, {}
+  local active, head, closed = 0, 1, false
+  local interrupt, listener
+  local function finish(cancelled)
     if closed then return end
     closed = true
+    if listener then pcall(api.nvim_del_autocmd, listener) end
     project.cancel[interrupt] = nil
-    if timer and not timer:is_closing() then timer:close() end
     for call in pairs(requests) do
       pcall(call.client.cancel_request, call.client, call.id)
     end
-    if reason ~= 'cancel' then done(spots, not reason) end
+    if not cancelled then done(spots, not next(detached)) end
   end
-  interrupt = function() finish('cancel') end
+  interrupt = function() finish(true) end
   project.cancel[interrupt] = true
   local function ask(client, method, params, receive, prepared)
-    if #queue >= 160 then return end
     if not prepared and not client:supports_method(method, buf) then return end
     queue[#queue + 1] = { client = client, method = method, params = params, receive = receive }
   end
   local function hierarchy_calls(client, kind, item, word, depth)
-    if depth > 3 or type(item) ~= 'table' or not item.uri or not item.range then return end
-    local key = table.concat({ client.id, kind, item.uri, item.range.start.line, item.name or '' }, '\0')
+    if type(item) ~= 'table' or not item.uri or not item.range then return end
+    local start = item.range.start
+    local key = table.concat({ client.id, kind, item.uri, start.line, start.character or 0, item.name or '' }, '\0')
     if seen[key] then return end
     seen[key] = true
     for _, method in ipairs(hierarchy[kind]) do
       ask(client, method[1], { item = item }, function(raw)
         local child = location(project, raw, method[2], 86 / depth, word, spots, depth)
-        if child and #spots < 32 then hierarchy_calls(client, kind, child, child.name or word, depth + 1) end
+        if child then hierarchy_calls(client, kind, child, child.name or word, depth + 1) end
       end, true)
     end
   end
@@ -120,6 +120,7 @@ local function run(project, buf, clients, points, symbol, done)
       end)
     end
     for _, pt in ipairs(points) do
+      project:checkpoint()
       local char = vim.str_utfindex(pt.line, client.offset_encoding or 'utf-16', pt.col, false)
       local params = { textDocument = doc, position = { line = pt.row, character = char } }
       for _, method in ipairs(methods) do
@@ -142,29 +143,56 @@ local function run(project, buf, clients, points, symbol, done)
     if closed then return end
     while active < 6 and head <= #queue do
       local call = queue[head]
-      head = head + 1
+      queue[head], head = false, head + 1
       local function reply(err, result)
         if closed or not requests[call] then return end
         requests[call] = nil
-        active = active - 1
-        if not err and type(result) == 'table' then
-          if result.uri or result.targetUri then result = { result } end
-          for _, raw in ipairs(result) do
-            if #spots >= 512 then break end
-            pcall(call.receive, raw)
-          end
+        local function complete()
+          active = active - 1
+          drain()
         end
-        drain()
+        if err or type(result) ~= 'table' then return complete() end
+        if result.uri or result.targetUri then result = { result } end
+        project:run(function()
+          for _, raw in ipairs(result) do
+            pcall(call.receive, raw)
+            project:checkpoint()
+          end
+        end, complete)
       end
-      local ok, sent, id = pcall(call.client.request, call.client, call.method, call.params,
-        vim.schedule_wrap(reply), buf)
-      if ok and sent then
-        call.id, requests[call], active = id, true, active + 1
+      if not detached[call.client.id] then
+        local ok, sent, id = pcall(call.client.request, call.client, call.method, call.params,
+          vim.schedule_wrap(reply), buf)
+        if ok and sent then
+          call.id, requests[call], active = id, true, active + 1
+        end
       end
     end
     if active == 0 then finish() end
   end
-  timer = vim.defer_fn(function() finish('timeout') end, 900)
+  -- Neovim does not deliver response callbacks for an exited server. Retire
+  -- only that client's outstanding work and let the remaining clients finish.
+  listener = api.nvim_create_autocmd({ 'LspDetach', 'BufUnload' }, {
+    buffer = buf,
+    callback = function(event)
+      if event.event == 'BufUnload' then
+        for _, client in ipairs(clients) do detached[client.id] = true end
+      else
+        detached[event.data.client_id] = true
+      end
+      for call in pairs(requests) do
+        if detached[call.client.id] then
+          requests[call], active = nil, active - 1
+          pcall(call.client.cancel_request, call.client, call.id)
+        end
+      end
+      vim.schedule(drain)
+    end,
+  })
+  -- Queue construction can yield before the listener is installed.
+  for _, client in ipairs(clients) do
+    if not vim.lsp.buf_is_attached(buf, client.id) then detached[client.id] = true end
+  end
   drain()
 end
 
@@ -177,8 +205,7 @@ function M.resolve(project, symbol)
     or api.nvim_buf_get_name(origin.buf) ~= origin.path then return {} end
   local clients = lsp.get_clients({ bufnr = origin.buf })
   if #clients == 0 then return {} end
-  local count = math.max(2, math.min(18, math.floor(project.budget / 2048)))
-  local points = positions(project, origin, plan, symbol, count)
+  local points = positions(project, origin, plan, symbol)
   local key = { project.revision, origin.buf, symbol or '' }
   for _, client in ipairs(clients) do key[#key + 1] = client.id end
   for _, pt in ipairs(points) do key[#key + 1] = { pt.row, pt.col, pt.word } end
@@ -201,8 +228,12 @@ function M.resolve(project, symbol)
       project.resolving[key] = nil
       for _, wake in ipairs(pending) do wake(vim.deepcopy(spots)) end
     end
-    local ok = pcall(run, project, origin.buf, clients, points, symbol, done)
-    if not ok then done({}, false) end
+    project:run(function()
+      run(project, origin.buf, clients, points, symbol, done)
+      return true
+    end, function(ok)
+      if not ok then done({}, false) end
+    end)
   end)
 end
 

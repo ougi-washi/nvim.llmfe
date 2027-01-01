@@ -29,7 +29,7 @@ for i = 1, n do lines[i] = 'line ' .. i end
 vim.fn.writefile(lines, root .. '/source')
 vim.cmd.edit(root .. '/source')
 local buf = api.nvim_get_current_buf()
-llmfe.setup({ root = root, provider = provider, context_bytes = 0 })
+llmfe.setup({ root = root, provider = provider, discovery = false })
 for i = 1, n do
   at(i)
   feed('V,aedit' .. i .. '<CR>')
@@ -160,14 +160,14 @@ phase('idle')
 assert(vim.fn.getline(1) == 'first' and not pending.draft)
 llmfe.edit()
 draft = api.nvim_get_current_buf()
-llmfe.setup({ provider = provider, context_bytes = 0 })
+llmfe.setup({ provider = provider, discovery = false })
 assert(stopped == 1 and api.nvim_get_current_buf() == buf and not api.nvim_buf_is_valid(draft))
 print('ok - parallel completion preserves draft · cancel and setup wipe prompt')
 
 -- Explicitly single-stream transports queue turns, never drop requests or
 -- dispatch a waiting request while cancelling the entire batch.
 provider.capabilities = function() return { history = true } end
-llmfe.setup({ provider = provider, root = root, context_bytes = 0, memory = { persist = false } })
+llmfe.setup({ provider = provider, root = root, discovery = false, memory = { persist = false } })
 pending, ids = {}, {}
 local function batch()
   for row = 1, 3 do
@@ -202,5 +202,22 @@ vim.wait(15)
 assert(not pending.turn2 and not pending.turn3 and llmfe.status().phase == 'idle')
 assert(not vim.uv.fs_stat(file))
 print('ok - single stream · queued cancel · cancel all · forget while busy')
+local compact
+provider.compact = function(_, done) compact = done end
+llmfe.setup({ provider = provider, root = root, discovery = false, memory = { persist = false } })
+pending, ids = {}, {}
+at(1)
+feed('V,acompact<CR>')
+wait(function() return pending.compact end)
+answer('compact')
+phase('review')
+feed('<CR>')
+wait(function() return compact and llmfe.status().compacting end)
+vim.cmd('LLMFE!')
+assert(not llmfe.status().compacting)
+compact('late')
+vim.wait(10)
+assert(not llmfe.status().warning)
+print('ok - cancel a stalled compaction after review')
 vim.fn.delete(root, 'rf')
 print('ok - independent buffers · focus stays put · one provider stopped')

@@ -3,7 +3,7 @@ local root = vim.fn.tempname()
 vim.fn.mkdir(root, 'p')
 local replacement, sent
 llmfe.setup({
-  context_bytes = 0,
+  discovery = false,
   root = root,
   memory = { persist = false },
   provider = {

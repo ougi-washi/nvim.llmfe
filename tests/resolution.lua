@@ -89,19 +89,12 @@ print(
   'ok - unresolved reads · alternate paths · recovery · nested empty directory · cancellation · schema'
 )
 
-options.timeout = 550
-llmfe.setup(options)
 turn(edit)
-vim.wait(320)
 ask({ op = 'read', path = other })
-assert(
-  vim.wait(400, function() return llmfe.status().phase == 'error' end, 5),
-  'deadline restarted on a follow-up'
-)
-expect_error('timeout')
-assert(cancels == 2)
+vim.cmd('LLMFE! all')
+assert(llmfe.status().phase == 'idle' and cancels == 2)
 propose()
 vim.wait(20)
-expect_error('timeout')
-print('ok - deadline covers every turn and cancels the provider')
+assert(llmfe.status().phase == 'idle' and not vim.bo.modified and vim.fn.getline(1) == initial)
+print('ok - cancel all interrupts an active follow-up and ignores a late proposal')
 vim.fn.delete(root, 'rf')

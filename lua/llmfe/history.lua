@@ -3,7 +3,6 @@
 local scope = require('llmfe.scope')
 local Project = require('llmfe.project')
 local M = {}
-local file_limit, total_limit = 256 * 1024, 2 * 1024 * 1024
 
 local function git(project, mode, input)
   local exe = vim.fn.exepath('git')
@@ -29,18 +28,18 @@ local function snapshots(project, files)
   if #requests == 0 then return end
   local output = git(project, '--batch-check=%(objectname) %(objecttype) %(objectsize) %(objectmode)', requests)
   if not output then return end
-  local blobs, order, bytes, i = {}, {}, 0, 0
+  local blobs, order, i = {}, {}, 0
   for line in output:gmatch('[^\n]+') do
     i = i + 1
     local id, size = line:match('^(%x+) blob (%d+) 100%d%d%d$')
-    if id and tonumber(size) <= file_limit and versions[i] then
-      if not blobs[id] and bytes + tonumber(size) <= total_limit then
+    if id and versions[i] then
+      if not blobs[id] then
         blobs[id] = { size = tonumber(size), revision = 'git:' .. id }
         order[#order + 1] = id
-        bytes = bytes + tonumber(size)
       end
       versions[i].file[versions[i].name] = blobs[id]
     end
+    project:checkpoint()
   end
   if #order == 0 or i ~= #requests then return end
   local raw = git(project, '--batch', order)
@@ -93,13 +92,9 @@ function M.collect(project, paths, filter)
   for _, name in ipairs(paths) do
     if not names[name] then
       names[name] = true
-      local src = project:locate(name)
-      if src and src.size <= file_limit then
-        local live = project:read(name, 1, math.huge, file_limit)
-        if live and not live.next_line then
-          candidates[#candidates + 1] = { path = name, key = src.key, live = live.text }
-        end
-      end
+      local live, src = project:document(name)
+      if live then candidates[#candidates + 1] = { path = name, key = src.key, live = live.text } end
+      project:checkpoint()
     end
   end
   snapshots(project, candidates)
@@ -110,6 +105,7 @@ function M.collect(project, paths, filter)
       changes(project, file, 'index', file.live, found, filter)
       if file.index then changes(project, file, 'HEAD', file.index.text, found, filter) end
     end
+    project:checkpoint()
   end
   table.sort(found, function(a, b)
     if a.score ~= b.score then return a.score > b.score end

@@ -61,5 +61,5 @@ local function request(req, reply)
   reply(nil, { edits = proposals })
 end
 
-llmfe.setup({ provider = { request = request }, context_bytes = 0, memory = { persist = false } })
+llmfe.setup({ provider = { request = request }, discovery = false, memory = { persist = false } })
 llmfe.edit('simplify in this file')

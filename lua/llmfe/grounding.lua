@@ -4,8 +4,12 @@ local scope = require('llmfe.scope')
 local targets = require('llmfe.targets')
 local M = {}
 
-local function excerpt(text, item)
-  local lines = vim.split(text, '\n', { plain = true })
+local function excerpt(cache, text, item)
+  local lines = cache[text]
+  if not lines then
+    lines = vim.split(text, '\n', { plain = true })
+    cache[text] = lines
+  end
   if not lines[item.last] then return end
   return table.concat(lines, '\n', item.line, item.last)
 end
@@ -13,19 +17,19 @@ end
 -- Text in a finding is a claim. Require an exact slice of a permitted
 -- source or candidate before a claim can influence a correction.
 function M.findings(project, files, findings)
-  local checked = {}
+  local checked, by_path, cache = {}, {}, {}
+  for _, file in ipairs(files) do by_path[file.path] = file end
   for _, item in ipairs(findings or {}) do
+    project:checkpoint()
     local function matches(text) return text and text:find(item.evidence, 1, true) end
     local source
-    for _, file in ipairs(files) do
-      if file.path == item.path then
-        if matches(excerpt(file.after, item)) then source = 'proposal'
-        elseif matches(excerpt(file.before, item)) then source = 'baseline' end
-        break
-      end
+    local file = by_path[item.path]
+    if file then
+      if matches(excerpt(cache, file.after, item)) then source = 'proposal'
+      elseif matches(excerpt(cache, file.before, item)) then source = 'baseline' end
     end
     if not source then
-      local part = project:read(item.path, item.line, item.last - item.line + 1, 32768)
+      local part = project:read(item.path, item.line, item.last - item.line + 1)
       if part and part.last == item.last and matches(part.text) then source = 'context' end
     end
     if not source then return nil, 'evidence' end
@@ -48,10 +52,7 @@ end
 
 -- No arbitrary globs, new files or widened whole-file access via a model
 -- request. Check each requested literal range both before and after consent.
-function M.prepare(project, plan, items, config)
-  if #items + #plan.targets > config.max_files then return nil, 'max_files' end
-  local budget = config.max_bytes
-  for _, t in ipairs(plan.targets) do budget = budget - #t.text end
+function M.prepare(project, plan, items)
   local pending = {}
   for _, item in ipairs(items) do
     if scope.excluded(item.path, plan.exclude) or not project.names[item.path] then return nil, 'scope' end
@@ -61,24 +62,23 @@ function M.prepare(project, plan, items, config)
         return nil, 'overlap'
       end
     end
-    local part = project:read(item.path, item.line, item.last - item.line + 1, budget)
-    if not part or part.last ~= item.last or part.next_offset or not part.text:find(item.evidence, 1, true) then
+    local part = project:read(item.path, item.line, item.last - item.line + 1)
+    if not part or part.last ~= item.last or not part.text:find(item.evidence, 1, true) then
       return nil, 'evidence'
     end
-    budget = budget - #part.text
     pending[#pending + 1] = part
   end
   return pending
 end
 
-function M.approve(project, plan, pending, config)
+function M.approve(project, plan, pending)
   local staged, sources = {}, {}
   local ns = plan.targets[1].ns
   for i, item in ipairs(pending) do
     if collision(plan, item) then return nil, 'overlap' end
     local src = project:locate(item.path)
     if not src then return nil, 'scope' end
-    local current = project:read(item.path, item.line, item.last - item.line + 1, config.max_bytes)
+    local current = project:read(item.path, item.line, item.last - item.line + 1)
     if not current or current.revision ~= item.revision or current.text ~= item.text then return nil, 'stale' end
     sources[i] = src
   end
@@ -93,7 +93,7 @@ function M.approve(project, plan, pending, config)
     if table.concat(range.read(s), '\n') ~= item.text then return nil, 'stale' end
     local t = { path = src.path, relative = item.path, kind = 'selection', bind_absent = src.absent }
     local origin = { buf = buf, span = range.track(s, ns), text = item.text }
-    local ok, err = targets.snapshot(config, origin, { targets = { t }, root = plan.root, exclude = plan.exclude })
+    local ok, err = targets.snapshot(origin, { targets = { t }, root = plan.root, exclude = plan.exclude })
     if not ok then return nil, err end
     t.id = 'file_' .. (#plan.targets + i)
     staged[#staged + 1] = t

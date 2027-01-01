@@ -11,19 +11,32 @@ local function key(item)
   return table.concat({ item.path, item.line, item.offset or 0, item.snapshot or '' }, '\0')
 end
 
+local function revision(stamp)
+  return stamp:match('^b:') and stamp or vim.fn.sha256(stamp)
+end
+
 function M.new(config, plan, session, job)
   local record = session:project(plan.root)
   return setmetatable({
-    enabled = config.context_bytes > 0,
-    config = config, plan = plan, session = session, job = job, record = record,
+    enabled = config.discovery ~= false,
+    plan = plan, session = session, job = job, record = record,
     key = record:task_key(plan), refs = {}, context = {}, history = {}, results = {},
-    requested = {}, missing = {}, recent = {}, misses = 0,
+    requested = {}, missing = {}, queries = {}, ref_index = {}, sources = {},
   }, M)
 end
 
 function M:add(parts, explicit)
   for _, item in ipairs(parts) do
     if item.text and item.path ~= '' then
+      -- The first revision supplied to the model stays authoritative until
+      -- discovery restarts. A later read can replace a displayed reference,
+      -- but cannot vouch for the rest of an older, wider excerpt.
+      local source = self.sources[item.path]
+      if not source then
+        source = { revision = item.snapshot and revision(self.project.versions[item.path]) or item.revision }
+        self.sources[item.path] = source
+      end
+      if item.snapshot then source.history = true end
       local last = item.last or item.line + select(2, item.text:gsub('\n', ''))
       local ref = {
         path = item.path, line = item.line, last = last, offset = item.offset,
@@ -33,25 +46,24 @@ function M:add(parts, explicit)
         symbol = item.symbol, method = item.method, distance = item.distance,
         fingerprint = item.fingerprint or vim.fn.sha256(item.text),
       }
-      for i = #self.refs, 1, -1 do
-        local old = self.refs[i]
-        if key(old) == key(ref) then
-          if old.revision == ref.revision then
-            local names = old.symbols or {}
-            for _, part in ipairs({ old, item }) do
-              if part.symbol and not vim.tbl_contains(names, part.symbol) then
-                names[#names + 1] = part.symbol
-              end
+      local id = key(ref)
+      local index = self.ref_index[id] or #self.refs + 1
+      local old = self.refs[index]
+      if old then
+        local requested = ref.explicit or old.explicit
+        if old.revision == ref.revision then
+          local names = old.symbols or {}
+          for _, part in ipairs({ old, item }) do
+            if part.symbol and not vim.tbl_contains(names, part.symbol) then
+              names[#names + 1] = part.symbol
             end
-            if old.last > last then ref = old end
-            if #names > 0 then ref.symbols, ref.symbol = names, names[1] end
           end
-          ref.explicit = ref.explicit or old.explicit or explicit
-          table.remove(self.refs, i)
+          if old.last > last then ref = old end
+          if #names > 0 then ref.symbols, ref.symbol = names, names[1] end
         end
+        ref.explicit = requested
       end
-      self.refs[#self.refs + 1] = ref
-      if #self.refs > 256 then table.remove(self.refs, 1) end
+      self.refs[index], self.ref_index[id] = ref, index
     end
   end
 end
@@ -62,7 +74,7 @@ function M:begin(project, parts)
   self.plan.evidence, self.plan.policy = project.evidence, project.policy
   self.history = self.session:history(self.plan.root, self.plan.exclude, project, self.plan)
   self:add(parts, false)
-  self.initial, self.git_revision = project.revision, project.git_revision
+  self.git_revision = project.git_revision
   self.job.coverage.references = self.refs
   self.job.coverage.evidence = project.evidence
   if not self.enabled then return end
@@ -75,7 +87,7 @@ function M:begin(project, parts)
     self.job.resumed = self.checkpoint ~= nil
     return
   end
-  local parsed = lookup.decode({ queries = old.queries, edits = {} }, self.config.max_bytes)
+  local parsed = lookup.decode({ queries = old.queries, edits = {} })
   if not parsed or not parsed.queries then return end
   self.job.resumed = true
   return parsed.queries
@@ -87,7 +99,8 @@ function M:save()
   local function safe(path)
     return path == '' or not scope.excluded(path, self.plan.exclude) and not project_api.sensitive(path)
   end
-  for _, q in ipairs(self.recent) do
+  for _, saved in ipairs(self.queries) do
+    local q = saved.query
     if safe(q.path) and not project_api.sensitive(q.query) then queries[#queries + 1] = q end
   end
   for _, question in ipairs(self.job.questions) do
@@ -110,37 +123,43 @@ function M:clear()
   end
 end
 
--- Re-read only still permitted evidence. The current batch gets first
--- claim on the available bytes. Never replace a historical image with HEAD.
-function M:refresh(results, include_previous)
-  local budget = self.config.context_bytes
-  local keep, seen = {}, {}
+-- Retain previously supplied evidence for stateless providers. A shorter
+-- follow-up read must not displace a wider range at the same location.
+function M:refresh(results)
+  local keep, seen, revisions, indexes = {}, {}, {}, {}
+  local function covered(item)
+    local id = key(item)
+    local last = item.last or item.line + select(2, item.text:gsub('\n', ''))
+    if seen[id] and seen[id] >= last then return true end
+    seen[id] = last
+  end
   for _, result in ipairs(results) do
     for _, item in ipairs(result.items) do
-      budget = budget - #(item.text or item.path)
-      if item.text then seen[key(item)] = true end
+      if item.text then covered(item) end
     end
   end
   local function add(item)
-    if not item.text or item.path == '' or budget <= 0 or seen[key(item)] then return end
-    local count = 1 + select(2, item.text:gsub('\n', ''))
-    local current
+    self.project:checkpoint()
+    if not item.text or item.path == '' or covered(item) then return end
     if item.snapshot then
-      if self.initial == self.project.revision and #item.text <= budget then current = item end
+      if self.git_revision ~= self.project.git_revision then return end
     else
-      current = self.project:read(item.path, item.line, count, budget, item.offset)
+      local path = item.path
+      local stamp = self.project.versions[path]
+      if not stamp then return end
+      -- An unrelated edit should not cause a full file scan per match.
+      -- check() will restart discovery for any stale dependency.
+      revisions[path] = revisions[path] or revision(stamp)
+      if revisions[path] ~= item.revision then return end
     end
-    if current then
-      current.relation = item.relation
-      seen[key(item)] = true
-      keep[#keep + 1] = current
-      budget = budget - #current.text
-    end
+    local id = key(item)
+    local index = indexes[id] or #keep + 1
+    local ref = self.refs[self.ref_index[id]]
+    if ref and ref.symbols then item.symbols = ref.symbols end
+    keep[index], indexes[id] = item, index
   end
-  if include_previous then
-    for _, result in ipairs(self.results) do
-      for _, item in ipairs(result.items) do add(item) end
-    end
+  for _, result in ipairs(self.results) do
+    for _, item in ipairs(result.items) do add(item) end
   end
   for _, part in ipairs(self.context) do add(part) end
   self.context = keep
@@ -149,11 +168,10 @@ end
 local function is_read(op) return op == 'read' or op == 'expand' end
 
 function M:observe(queries, results)
-  local found, metrics = false, self.job.metrics
+  local metrics = self.job.metrics
   for i, result in ipairs(results) do
     local q = queries[i]
     local item = result.items[1]
-    if item then found = true end
     if not item or result.alternative then metrics.misses = metrics.misses + 1 end
     if is_read(q.op) and not (item and item.text) then
       local candidates = { [q.path] = true }
@@ -172,11 +190,10 @@ function M:observe(queries, results)
       end
     end
   end
-  self.misses = found and 0 or self.misses + 1
 end
 
 function M:unresolved()
-  if self.misses > 0 or next(self.missing) then return true end
+  if next(self.missing) then return true end
   for _, item in ipairs(self.project.evidence.unresolved) do
     if item.required and (not item.path or item.path == '' or self.missing[item.path]) then return true end
   end
@@ -187,54 +204,61 @@ function M:query(queries, options, done)
   if not self.enabled then return done('context') end
   local started = report.now()
   local metrics, project = self.job.metrics, self.project
-  local ask, signatures = {}, {}
+  local ask = {}
   for i, query in ipairs(queries) do
-    signatures[i] = query.signature
     ask[i] = vim.tbl_extend('force', {}, query)
     ask[i].signature = nil
   end
-  lookup.batch(project, ask, self.room or self.config.context_bytes, function(results, err)
+  lookup.batch(project, ask, function(results, err)
     if project.stopped then return end
     if err or project.policy ~= self.policy then return done(err or 'context') end
-    local fresh, keys, batch = {}, {}, {}
-    for i, result in ipairs(results) do
-      local q = ask[i]
-      local signature = (options.reader or '') .. (signatures[i] or vim.json.encode(q))
-      if self.requested[signature] ~= project.revision then
-        keys[#keys + 1] = signature
-        fresh[#fresh + 1] = q
-        result.index = #fresh
-        batch[#batch + 1] = result
-      else
-        metrics.cache_hits = metrics.cache_hits + 1
-      end
-    end
-    if #fresh == 0 then return done('context') end
-    for _, k in ipairs(keys) do self.requested[k] = project.revision end
-    metrics.queries = metrics.queries + #fresh
-    for i, result in ipairs(batch) do
-      if result.cached then metrics.cache_hits = metrics.cache_hits + 1 end
-      self:add(result.items, true)
-      if not options.optional then
-        self.recent[#self.recent + 1] = fresh[i]
-        if #self.recent > 8 then table.remove(self.recent, 1) end
-      end
-    end
-    if not options.optional then
-      self:observe(fresh, batch)
-      self:save()
-    end
-    if self.misses >= 2 then return done('context') end
+    local fresh, batch, replay, seen = {}, {}, {}, {}
     project:run(function()
       local allowed, problem = project:authorize(self.plan.targets, true)
       if not allowed then return nil, problem end
-      self:refresh(batch, true)
+      for i, result in ipairs(results) do
+        local signature = queries[i].signature
+        local key = options.reader .. '\0' .. signature
+        if self.requested[key] ~= project.revision then
+          self.requested[key] = project.revision
+          fresh[#fresh + 1] = ask[i]
+          result.index = #fresh
+          batch[#batch + 1] = result
+          if result.cached then metrics.cache_hits = metrics.cache_hits + 1 end
+          self:add(result.items, true)
+          if not options.optional then
+            seen[signature] = true
+            replay[#replay + 1] = { signature = signature, query = ask[i] }
+          end
+        else
+          metrics.cache_hits = metrics.cache_hits + 1
+        end
+        project:checkpoint()
+      end
+      if #fresh == 0 then return nil, 'context' end
+      metrics.queries = metrics.queries + #fresh
+      if options.optional then
+        -- Automatic impact searches are context, not a batch the model
+        -- requested. Merge overlapping evidence across all removed symbols.
+        vim.list_extend(self.results, batch)
+        batch = {}
+      else
+        -- On refresh replay the pending batch in request order, then
+        -- revalidate any older lookups needed to recover the context.
+        for _, q in ipairs(self.queries) do
+          if not seen[q.signature] then replay[#replay + 1] = q end
+        end
+        self.queries = replay
+        self:observe(fresh, batch)
+        self:save()
+      end
+      self:refresh(batch)
       return true
     end, function(ok, reason)
       if not ok then return done(reason) end
       metrics.retrieval_ms = metrics.retrieval_ms + report.now() - started
       self.paths, self.results = nil, batch
-      self.lookup = vim.json.encode({ queries = fresh, edits = {} })
+      self.lookup = not options.optional and vim.json.encode({ queries = fresh, edits = {} }) or nil
       done()
     end)
   end)
@@ -251,16 +275,16 @@ function M:check(done)
       if not ok or project.policy ~= self.policy then return nil, err or 'context' end
       local targets = {}
       for _, t in ipairs(self.plan.targets) do targets[t.relative] = true end
-      for _, ref in ipairs(self.refs) do
-        if ref.snapshot then
-          if not project:locate(ref.path) then return nil, 'context' end
-          if self.git_revision ~= project.git_revision then changed = true end
-        elseif not targets[ref.path] and ref.revision then
-          local entry = project:locate(ref.path)
+      for path, source in pairs(self.sources) do
+        -- A working-copy diff depends on both the Git objects and the live
+        -- file, even when no ordinary excerpt of that file was requested.
+        if source.history or not targets[path] then
+          local entry = project:locate(path)
           if not entry then return nil, 'context' end
-          local id = entry.key:match('^b:') and entry.key or vim.fn.sha256(entry.key)
-          if id ~= ref.revision then changed = true end
+          if source.revision ~= revision(entry.key)
+            or source.history and self.git_revision ~= project.git_revision then changed = true end
         end
+        project:checkpoint()
       end
     else
       project.rules = {}

@@ -3,9 +3,8 @@ local M = {}
 local is_text = require('llmfe.scope').is_text
 local function valid_string(s) return type(s) == 'string' and not s:find('\r', 1, true) and is_text(s) end
 
-local function decode(proposal, limit)
+local function decode(proposal, project)
   if type(proposal) == 'string' then
-    if #proposal > limit * 8 + 4096 then return nil, 'max_bytes' end
     local ok, data = pcall(vim.json.decode, proposal)
     if not ok then return nil, 'json' end
     proposal = data
@@ -13,8 +12,8 @@ local function decode(proposal, limit)
   if type(proposal) ~= 'table' or not vim.islist(proposal.edits) or vim.tbl_count(proposal) ~= 1 then
     return nil, 'schema'
   end
-  if #proposal.edits > 1024 then return nil, 'max_edits' end
   for _, e in ipairs(proposal.edits) do
+    if project then project:checkpoint() end
     if
       type(e) ~= 'table'
       or vim.tbl_count(e) ~= 3
@@ -100,15 +99,15 @@ local function replace(text, replacements)
   return table.concat(parts)
 end
 
-function M.build(targets, proposal, max_bytes)
-  local decoded, decode_err = decode(proposal, max_bytes)
+function M.build(targets, proposal, project)
+  local decoded, decode_err = decode(proposal, project)
   if not decoded then return nil, decode_err end
   local by_id, replacements = {}, {}
   for _, t in ipairs(targets) do
     by_id[t.id] = t
   end
-  local size = 0
   for _, edit in ipairs(decoded.edits) do
+    if project then project:checkpoint() end
     local t = by_id[edit.target]
     if not t then return nil, 'scope' end
     local first, last = t.text:find(edit.before, 1, true)
@@ -116,8 +115,6 @@ function M.build(targets, proposal, max_bytes)
     if t.text ~= '' and (edit.before == '' or t.text:find(edit.before, first + 1, true)) then
       return nil, 'ambiguous'
     end
-    size = size + #edit.after
-    if size > max_bytes then return nil, 'max_bytes' end
     local group = replacements[t] or {}
     if t.text == '' and #group > 0 then return nil, 'overlap' end
     group[#group + 1] = { first = first, last = last, after = edit.after }
@@ -131,6 +128,7 @@ function M.build(targets, proposal, max_bytes)
       if result ~= t.text then
         results[t] = result
         split(t, result, hunks)
+        if project then project:checkpoint() end
       end
     end
   end

@@ -50,7 +50,7 @@ function provider.compact(data, cb)
   summary = vim.json.decode(data)
   cb()
 end
-llmfe.setup({ root = root, provider = provider, context_bytes = 0 })
+llmfe.setup({ root = root, provider = provider, discovery = false })
 assert(not submitted and resumed == false)
 vim.cmd('LLMFE update in this file')
 assert(vim.wait(2000, function() return llmfe.status().phase == 'review' end, 5), vim.inspect(llmfe.status()))

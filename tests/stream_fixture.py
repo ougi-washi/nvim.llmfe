@@ -5,10 +5,15 @@ import sys
 from pathlib import Path
 
 argv = sys.argv
+assert "NVIM" not in os.environ and "NVIM_LISTEN_ADDRESS" not in os.environ
 kind = os.path.basename(argv[0]).split(".")[0]
 sid = "bbbbbbbb-1234-1234-1234-bbbbbbbbbbbb"
 answer = {"edits": [{"target": "file_1", "before": "hi", "after": "bye"}]}
 payload = json.dumps(answer)
+if kind in ("pi", "claude"):
+    flag = "--system-prompt" if kind == "pi" else "--system-prompt-file"
+    instructions = Path(argv[argv.index(flag) + 1]).read_text()
+    assert instructions == "edits" or instructions.endswith("end of instructions")
 if kind == "pi":
     assert all(flag in argv for flag in ("--no-mcp", "--no-tools", "--no-extensions", "--no-context-files"))
     assert argv[argv.index("--mode") + 1] == "rpc"
@@ -143,7 +148,15 @@ for line in sys.stdin:
         rpc({})
     elif m["method"] == "session/prompt":
         assert not replaying
-        history.write_text(m["params"]["prompt"][0]["text"])
-        for chunk in (payload[:2], payload[2:]):
-            acp_chunk("agent", chunk)
+        prompt = m["params"]["prompt"][0]["text"]
+        history.write_text(prompt)
+        if prompt.endswith("large"):
+            before, after = payload.split("bye")
+            acp_chunk("agent", before)
+            for _ in range(256):
+                acp_chunk("agent", "x" * 65536)
+            acp_chunk("agent", "bye" + after)
+        else:
+            for chunk in (payload[:2], payload[2:]):
+                acp_chunk("agent", chunk)
         rpc({"stopReason": "end_turn"})

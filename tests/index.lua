@@ -14,10 +14,10 @@ vim.fn.mkdir(root .. '/empty/nested', 'p')
 local lookup = require('llmfe.lookup')
 local Project = require('llmfe.project')
 local project = Project.new({ root = root, targets = {} })
-local function batch(requests, budget)
-  local parsed = assert(lookup.decode({ queries = requests }, 262144))
+local function batch(requests)
+  local parsed = assert(lookup.decode({ queries = requests }))
   local result, problem
-  lookup.batch(project, parsed.queries, budget or 32768, function(r, err) result, problem = r, err end)
+  lookup.batch(project, parsed.queries, function(r, err) result, problem = r, err end)
   assert(vim.wait(3000, function() return result or problem end, 5))
   assert(result, project.failure or problem)
   return result
@@ -37,13 +37,13 @@ local responses = batch({
 })
 assert(#responses == 2 and responses[1].items[1].last == #rows)
 verify(responses[1].items[1], 'read')
-assert(#responses[2].items == #rows and responses[2].pages > 1)
+assert(#responses[2].items == #rows and not responses[2].next_offset)
 for _, item in ipairs(responses[2].items) do verify(item, 'search') end
 assert(project.stats.scans == 1)
 local pages = batch({ { op = 'search', query = word, count = 3 } })
 assert(#pages[1].items == 3 and pages[1].next_offset == 3)
-local expanded = batch({ { op = 'read', path = filename }, { op = 'find', query = other } }, 2000)
-assert(expanded[1].items[1].last == #rows, 'unused query budget did not reach a truncated read')
+local expanded = batch({ { op = 'read', path = filename }, { op = 'find', query = other } })
+assert(expanded[1].items[1].last == #rows and expanded[2].items[1].path == other)
 assert(project.stats.inventory_hits >= 2 and project.stats.scans == 1)
 local first = query('references', missing)
 assert(#first.items == 0 and not first.cached)
@@ -68,10 +68,11 @@ put('.ignore', { newpath })
 assert(#query('find', '*' .. id(7)).items == 0 and project.policy ~= policy)
 assert(not query('list', '').cached)
 local utf8 = id(8)
-put(utf8, { '⚡' })
-local need = { { op = 'read', path = utf8 } }
-assert(#batch(need, 1)[1].items == 0)
-assert(batch(need, 100)[1].items[1].text == '⚡')
+local long = ('⚡'):rep(16000)
+local full = long .. word .. long
+put(utf8, { full })
+assert(batch({ { op = 'read', path = utf8 } })[1].items[1].text == full)
+assert(query('search', ('⚡'):rep(1000) .. word).items[1].text == full)
 local missing_symbol = id(9)
 local function outstanding()
   return vim.iter(project.evidence.unresolved):any(function(item)
@@ -86,9 +87,21 @@ assert(outstanding(), 'partial tokens incorrectly resolved a dependency')
 put(other, { '(' .. missing_symbol .. ')' })
 batch({ { op = 'read', path = other } })
 assert(not outstanding(), 'an alternate live read should resolve the dependency')
+local chain = {}
+for i = 1, 12 do
+  chain[i] = 'edge-' .. i
+  put(chain[i], { id(200 + i) .. ' ' .. id(200 + (i % 12) + 1) })
+end
+local reaches = query('dependencies', id(201)).items
+local visited = {}
+for _, part in ipairs(reaches) do
+  assert(not visited[part.path], 'duplicate dependency in a cycle')
+  visited[part.path] = true
+end
+assert(visited[chain[6]], 'dependency traversal stopped before reaching the middle of the cycle')
 local inventory = project.inventory
 project:stop()
 Project.forget(root)
 assert(not next(inventory.watchers), 'watchers survived a project reset')
 vim.fn.delete(root, 'rf')
-print('ok - normalized queries, dynamic pagination, negative cache, inventory and live revision invalidation')
+print('ok - normalized queries, explicit pagination, negative cache, inventory and live revision invalidation')

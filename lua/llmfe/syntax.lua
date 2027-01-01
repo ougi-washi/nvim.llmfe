@@ -64,50 +64,75 @@ local function scope_node(tree, row, col)
   if region or role or skip then return { range = region, relation = role, contract = contract, skip = skip } end
 end
 
-function M.at(project, path, row, symbol, col)
+local function no_syntax() end
+
+-- Parse a verified source once per ranking pass, even when many symbols
+-- match the same document.
+function M.reader(project, path)
   local doc, src = project:document(path)
   if not doc then return end
   local ok, tree = pcall(parse, project, doc, src)
-  if not ok or not tree then return end
+  if not ok or not tree then return no_syntax end
   doc.lines = doc.lines or vim.split(doc.text, '\n', { plain = true })
-  local line = doc.lines[row]
-  if not line then return end
-  if not col then
-    local match = symbol and line:find(symbol, 1, true) or line:find('%S')
-    col = (match or 1) - 1
+  return function(row, symbol, col)
+    local line = doc.lines[row]
+    if not line then return end
+    if not col then
+      local match = symbol and line:find(symbol, 1, true) or line:find('%S')
+      col = (match or 1) - 1
+    end
+    local valid, result = pcall(scope_node, tree, row, col)
+    if valid then return result end
   end
-  local valid, result = pcall(scope_node, tree, row, col)
-  if valid then return result end
+end
+
+function M.at(project, path, row, symbol, col)
+  local inspect = M.reader(project, path)
+  if inspect then return inspect(row, symbol, col) end
 end
 
 -- A full LSP range is stronger than a token location. When only a token
 -- is known, use its enclosing syntax, then a paragraph around the exact hit.
-function M.extract(project, hit, allowance, budget)
+function M.extract(project, hit)
+  local doc, src = project:document(hit.path)
+  if not doc then return end
+  doc.lines = doc.lines or vim.split(doc.text, '\n', { plain = true })
+  local lines, row = doc.lines, hit.row
+  if not lines[row] then return end
   local first, last = hit.first, hit.last
   if hit.syntax and hit.syntax.range then
     local a, b = unpack(hit.syntax.range)
     if not first or not last or b - a >= last - first then first, last = a, b end
   end
-  local row = hit.row
-  if first and last and first <= row and last >= row then
-    local part = project:read(hit.path, first, last - first + 1, budget)
-    if part and part.last >= last and not part.next_offset then return part end
+  local paragraph = not first or not last or first > row or last < row or first < 1 or last > #lines
+  if paragraph then
+    doc.paragraphs = doc.paragraphs or {}
+    local previous = doc.paragraphs[row]
+    if previous then return vim.deepcopy(previous) end
+    first, last = row, row
+    while first > 1 and lines[first - 1]:find('%S') do
+      first = first - 1
+      if first % 256 == 0 then project:checkpoint() end
+    end
+    while last < #lines and lines[last + 1]:find('%S') do
+      last = last + 1
+      if last % 256 == 0 then project:checkpoint() end
+    end
   end
-  local radius = math.max(1, math.min(96, math.floor(allowance / 128)))
-  local start = math.max(1, row - radius)
-  local part = project:read(hit.path, start, row + radius - start + 1, allowance)
-  if not part or part.last < row then return project:read(hit.path, row, radius + 1, allowance) end
-  if start == row or part.next_offset then return part end
-  local lines = vim.split(part.text, '\n', { plain = true })
-  local left, right = row - start + 1, row - start + 1
-  while left > 1 and lines[left - 1]:find('%S') do left = left - 1 end
-  while right < #lines and lines[right + 1]:find('%S') do right = right + 1 end
-  if left > 1 or right < #lines then
-    part.line, part.text = start + left - 1, table.concat(lines, '\n', left, right)
-    if right < #lines then part.next_line = start + right end
-    project:describe(part)
+  -- A query can hit every line in one declaration. Hash and join it once.
+  doc.excerpts = doc.excerpts or {}
+  local key = first .. ':' .. last
+  local part = doc.excerpts[key]
+  if not part then
+    part = project:describe({
+      path = hit.path, line = first, text = table.concat(lines, '\n', first, last),
+    }, 'read', src)
+    doc.excerpts[key] = part
   end
-  return part
+  if paragraph then
+    for i = first, last do doc.paragraphs[i] = part end
+  end
+  return vim.deepcopy(part)
 end
 
 return M

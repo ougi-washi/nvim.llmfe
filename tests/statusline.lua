@@ -97,7 +97,7 @@ exec([[
   llmfe = require('llmfe')
   llmfe.setup({
     provider = { request = function(_, cb) reply = cb end },
-    context_bytes = 0,
+    discovery = false,
     memory = { persist = false },
   })
   local rows = {}

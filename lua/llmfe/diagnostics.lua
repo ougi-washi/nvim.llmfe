@@ -68,12 +68,10 @@ local function syntax(file, out, roots)
   local status = 'passed'
   added(baseline, errors, function(item)
     status = 'failed'
-    if #out < 64 then
-      out[#out + 1] = {
-        severity = 'error', source = 'syntax', path = file.path, line = item.line,
-        last = item.last, column = item.column, message = item.message,
-      }
-    end
+    out[#out + 1] = {
+      severity = 'error', source = 'syntax', path = file.path, line = item.line,
+      last = item.last, column = item.column, message = item.message,
+    }
   end)
   return status
 end
@@ -97,7 +95,7 @@ local function inspect(adapter, report, plan, phase)
       or line % 1 ~= 0 or last % 1 ~= 0 or line < 1 or last < line then return end
     diagnostics[#diagnostics + 1] = {
       source = 'semantic', severity = severity, path = d.path, line = line, last = last,
-      message = vim.fn.strcharpart(d.message, 0, 512),
+      message = d.message,
       key = table.concat({ d.path, severity, tostring(d.code or ''), d.message }, '\0'),
     }
   end
@@ -182,7 +180,7 @@ local function references(report, plan, roots)
         unchanged = scope.allowed(plan.root, path, plan.exclude, not vim.uv.fs_lstat(path))
           and item.revision and targets.revision(path) == item.revision
       end
-      if unchanged and #report.diagnostics < 64 then
+      if unchanged then
         report.diagnostics[#report.diagnostics + 1] = {
           source = 'references', severity = 'warning', path = item.path, line = item.line, last = item.last,
           message = 'unchanged consumer of ' .. change.reason .. ' ' .. item.symbol,
@@ -225,7 +223,7 @@ function M.check(report, plan, config, phase)
   added(before, after, function(d)
     d.key = nil
     if d.severity == 'error' then problem, report.semantic = 'semantic', 'failed' end
-    if #out < 64 then out[#out + 1] = d end
+    out[#out + 1] = d
   end)
   return problem
 end

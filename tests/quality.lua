@@ -13,7 +13,7 @@ local function wait(expected)
 end
 local function finding(text)
   return {
-    path = file, line = 2, last = 2, severity = 'error', cause = 'wrong value',
+    path = file, line = 2, last = 2, severity = 'error', cause = 'wrong value in review ' .. forked,
     consequence = 'reader sees the wrong value', evidence = text, correction = 'use requested value',
   }
 end
@@ -66,7 +66,7 @@ local function adapter(reader)
 end
 local function start(case)
   phase, attempts, forked, stopped, cancelled, held = case, {}, 0, 0, false, nil
-  llmfe.setup({ root = root, provider = adapter(), context_bytes = 0, memory = { persist = false } })
+  llmfe.setup({ root = root, provider = adapter(), discovery = false, memory = { persist = false } })
   vim.cmd('2LLMFE change the selected value')
 end
 local tick = vim.b.changedtick

@@ -17,27 +17,23 @@ local manifests = {
 }
 
 function M.discover(view)
-  local results, scanned = {}, 0
+  local results = {}
   for _, path in ipairs(view.files) do
-    if #results >= 32 or scanned >= 24 then break end
     local name = vim.fs.basename(path):lower()
     local action = actions[name:match('^%a+')]
-    if action or manifests[name] or path:find('/workflows/', 1, true) then
-      scanned = scanned + 1
-      local src = view:locate(path)
-      local item = src and src.size <= 131072 and view:read(path, 1, 300, 16384)
-      if item and action then
+    if action then
+      if view:validate(path) then
         results[#results + 1] = { path = path, line = 1, kind = action }
-      elseif item then
-        for row, line in ipairs(vim.split(item.text, '\n', { plain = true })) do
-          local target = line:match('^ *["\']?(%a[%w_%-:]*)["\']?%s*[:=]')
-          local kind = target and actions[target:match('^%a+'):lower()]
-          if kind then
-            results[#results + 1] = { path = path, line = row, kind = kind, target = target }
-            if #results == 32 then break end
-          end
-        end
       end
+    elseif manifests[name] or path:find('/workflows/', 1, true) then
+      -- A private or binary line anywhere invalidates the entire manifest.
+      local hints = {}
+      local valid = view:lines(path, function(line, row)
+        local target = line:match('^ *["\']?(%a[%w_%-:]*)["\']?%s*[:=]')
+        local kind = target and actions[target:match('^%a+'):lower()]
+        if kind then hints[#hints + 1] = { path = path, line = row, kind = kind, target = target } end
+      end)
+      if valid then vim.list_extend(results, hints) end
     end
     view:checkpoint()
   end
@@ -52,11 +48,11 @@ end
 
 -- The editor and patch validator work in logical lines. Preserve executable
 -- mode, BOM, CRLF and missing terminal newlines in the executable snapshot.
-local function contents(view, src, stat, limit, change)
+local function contents(view, src, stat, change)
   local text, raw, prefix, newline, eol
   if src.buf then
     local reason
-    text, reason = scope.read(src.path, limit, src.absent)
+    text, reason = scope.read(src.path, src.absent)
     if not text then return nil, reason end
     local options = vim.bo[src.buf]
     prefix = options.bomb and bom or ''
@@ -150,12 +146,12 @@ function M.capture(view, files, limit, policy)
     local stat = src and uv.fs_lstat(src.path)
     snapshot.stamps[name] = stamp(src, stat)
     if src then
-      if src.size > limit then return nil, 'max_bytes' end
-      local raw, updated = contents(view, src, stat, limit, changes[name])
+      if src.size > limit then return nil, 'snapshot_size' end
+      local raw, updated = contents(view, src, stat, changes[name])
       if raw then
         local exec = stat and bit.band(stat.mode, 73) ~= 0 or false
         if changes[name] and changes[name].new then raw = nil end
-        if not append(name, raw, updated, exec) then return nil, 'max_bytes' end
+        if not append(name, raw, updated, exec) then return nil, 'snapshot_size' end
       elseif changes[name] or (updated ~= 'excluded' and updated ~= 'binary') then
         return nil, updated
       end
@@ -167,7 +163,7 @@ function M.capture(view, files, limit, policy)
   for _, target in ipairs(added) do
     local path = target.relative
     local text = changes[path].after
-    if not append(path, nil, text .. (text ~= '' and '\n' or ''), false) then return nil, 'max_bytes' end
+    if not append(path, nil, text .. (text ~= '' and '\n' or ''), false) then return nil, 'snapshot_size' end
   end
   if #added > 0 then table.sort(after, function(a, b) return a[1] < b[1] end) end
   for side, data in pairs({ before = before, after = after }) do

@@ -23,7 +23,7 @@ local fake = {
     reply(nil, { edits = { { target = t.id, before = t.text, after = 'edited' } } })
   end,
 }
-llmfe.setup({ provider = fake, root = root, memory = { persist = false }, context_bytes = 0 })
+llmfe.setup({ provider = fake, root = root, memory = { persist = false }, discovery = false })
 assert(vim.fn.maparg(',a', 'n', false, true).callback)
 local function confirm(cmd, keys)
   local captured

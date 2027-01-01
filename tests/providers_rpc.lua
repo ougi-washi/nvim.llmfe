@@ -16,22 +16,33 @@ local function await(start)
   return unpack(result, 1, 3)
 end
 
-local received = {}
+local received, failed = {}
 local echo = assert(process.spawn(command('echo'), {
+  on_error = function(err) failed = err end,
   on_message = function(msg)
     assert(not vim.in_fast_event())
     received[#received + 1] = msg
   end,
 }))
-local long = ('世'):rep(85000)
+local long = ('世'):rep(5600000)
 assert(echo:send({ value = long }))
 assert(echo:send({ value = 'two' }))
-assert(vim.wait(2000, function() return #received == 2 end, 5))
+assert(vim.wait(10000, function() return #received == 2 or failed end, 5))
+assert(not failed, failed)
 assert(received[1].value == long and received[2].value == 'two')
 echo:stop()
 assert(not echo:alive() and not echo:send({}))
 assert(not process.spawn({ '/nonexistent/llmfe' }))
 assert(await(function(cb) assert(process.spawn(command('malformed'), { on_error = cb })) end) == 'json')
+local saw_message
+local closed = await(function(cb)
+  assert(process.spawn({ 'python3', '-I', '-c',
+    'import os,sys; print("{}",flush=True); os.close(1); sys.stdin.read()' }, {
+    on_message = function() saw_message = true end,
+    on_error = cb,
+  }))
+end)
+assert(saw_message and closed == 'exit')
 print('ok - NDJSON split UTF-8, framing failure + shutdown')
 
 local function adapter(name, opts)
@@ -39,7 +50,6 @@ local function adapter(name, opts)
   local a = require('llmfe.providers.' .. name).new()
   local settings = {
     root = tmp .. '/project',
-    timeout = 1500,
     command = command(name, opts.arg),
     model = opts.model or 'fixture',
     effort = opts.effort or 'high',
@@ -138,9 +148,7 @@ print('ok - Codex handshake, 20 turns / 1 PID, resume, compact, cancel, permissi
 -- Feed the actual HTTP parser in pieces without requiring a network sandbox
 -- exception or binding any listening socket in the default test suite.
 local function request(url, headers)
-  return await(
-    function(cb) http.request({ url = url, method = 'GET', headers = headers, timeout = 500 }, cb) end
-  )
+  return await(function(cb) http.request({ url = url, method = 'GET', headers = headers }, cb) end)
 end
 assert(request('http://127.0.0.1.example.com/') == 'url')
 assert(request('http://localhost@evil/') == 'url')
@@ -183,7 +191,42 @@ mock = function() return { 'HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\n!' } end
 assert(request(url) == 'json')
 print('ok - private HTTP, headers, fragmented chunks + status failures')
 
+-- A single chunk can span hundreds of network reads. Split both CRLF
+-- delimiters and the UTF-8 payload at arbitrary byte positions.
+for _, chunked in ipairs({ false, true }) do
+  mock = function()
+    local body = vim.json.encode({ text = long })
+    local header = chunked and 'Transfer-Encoding: chunked' or 'Content-Length: ' .. #body
+    local chunks = { 'HTTP/1.1 200 OK\r\nX-Info: ', ('x'):rep(65537), '\r\n' .. header .. '\r\n\r', '\n' }
+    if chunked then chunks[#chunks + 1] = ('%x\r\n'):format(#body) end
+    for i = 1, #body, 65536 do chunks[#chunks + 1] = body:sub(i, i + 65535) end
+    if chunked then vim.list_extend(chunks, { '\r', '\n0\r\n\r\n' }) end
+    return chunks
+  end
+  local problem, response = request(url)
+  assert(not problem and response.text == long, tostring(problem))
+end
+mock = function() return { 'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{}X\r\n' } end
+assert(request(url) == 'http')
+print('ok - large HTTP responses, fragmented length and chunk framing')
+
+local timer = vim.uv.new_timer
+local pending, reason
+mock = function()
+  pending = true
+  return { 'HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{"partial":' }
+end
+vim.uv.new_timer = function() error('unexpected HTTP deadline') end
+local cancel = http.request({ url = url }, function(err) reason = err end)
+vim.uv.new_timer = timer
+assert(vim.wait(500, function() return pending end, 5))
+assert(not reason)
+cancel()
+assert(vim.wait(500, function() return reason end, 5) and reason == 'cancelled')
+print('ok - pending HTTP body is cancellable without a deadline')
+
 local sessions, replies, prompts, interrupts, compactions = {}, {}, 0, 0, 0
+local catalog_reads = 0
 local cwd = assert(process.workspace(tmp .. '/project'))
 local function reply(result)
   if not result then return { 'HTTP/1.1 204 No Content\r\n\r\n' } end
@@ -198,7 +241,16 @@ mock = function(raw)
   local p = #bytes > 0 and vim.json.decode(bytes) or {}
   if path == 'info' then return reply({ version = '2.6.4' }) end
   if path == 'model' then
-    return reply({ data = { { providerID = 'test', id = 'fixture', variants = { { id = 'high' } } } } })
+    catalog_reads = catalog_reads + 1
+    local models = { { providerID = 'test', id = 'built-in' } }
+    if catalog_reads > 3 then
+      models[#models + 1] = { providerID = 'test', id = 'fixture', variants = { { id = 'high' } } }
+    end
+    return reply({ location = { directory = cwd }, data = models })
+  end
+  if path == 'plugin' then
+    local plugins = catalog_reads < 3 and {} or { { state = { status = 'active' } } }
+    return reply({ location = { directory = cwd }, data = plugins })
   end
   if path == 'session' then
     assert(method == 'POST' and p.permissions[1].effect == 'deny' and p.model.variant == 'high')
@@ -223,7 +275,7 @@ mock = function(raw)
     return reply({ interrupted = true })
   end
   if path == 'experimental/session/ses_ok/wait' then return reply() end
-  if path == 'session/ses_ok/message?order=desc&limit=16' then return reply({ data = replies }) end
+  if path == 'session/ses_ok/message?order=desc' then return reply({ data = replies }) end
   if path == 'session/ses_ok/synthetic' then
     assert(p.text == 'decisions' and p.resume == false)
     return reply({ data = { id = 'log' } })
@@ -242,6 +294,7 @@ for i = 1, 3 do
   local problem, output, id = run(o, i)
   assert(not problem and output == '{"edits":[]}' and id == 'ses_ok', tostring(problem))
 end
+assert(catalog_reads == 4 and prompts == 3, 'catalog startup replayed a prompt')
 assert(run(o, 4, 'stale') == 'stale')
 cancel_and_compact(o)
 cancel_and_replace(o)

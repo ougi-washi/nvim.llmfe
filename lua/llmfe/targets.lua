@@ -43,7 +43,6 @@ function M.source(plan, t, previous)
   if not ok then return nil, err end
   local buf = t.buf or (t.span and t.span.buf) or (t.path ~= '' and loaded(t.path) or nil)
   local revision, text, ft
-  local limit = math.max(plan.max_bytes or 0, 8 * 1024 * 1024)
   if buf then
     if not api.nvim_buf_is_loaded(buf) or api.nvim_buf_get_name(buf) ~= t.path or vim.bo[buf].buftype ~= '' then
       return nil, 'buffer'
@@ -52,7 +51,6 @@ function M.source(plan, t, previous)
     revision = M.revision(t.path, buf)
     ft = vim.bo[buf].filetype
     if previous and previous.revision == revision and previous.ft == ft then return previous end
-    if api.nvim_buf_get_offset(buf, api.nvim_buf_line_count(buf)) > limit + 1 then return nil, 'max_bytes' end
     local lines = api.nvim_buf_get_lines(buf, 0, -1, true)
     for _, line in ipairs(lines) do
       if line:find('\n', 1, true) then return nil, 'binary' end
@@ -66,7 +64,7 @@ function M.source(plan, t, previous)
     revision = M.revision(t.path)
     if not revision then return nil, 'missing' end
     if previous and previous.revision == revision then return previous end
-    text, err = scope.read(t.path, limit)
+    text, err = scope.read(t.path)
     if not text then return nil, err end
   end
   if (not ft or ft == '') and vim.g.did_load_filetypes and t.path ~= '' then
@@ -100,11 +98,7 @@ local function watch(t)
         local event = { first, last, finish - last }
         for target in pairs(readers) do
           local changes = target.changes
-          if #changes < 1024 then
-            changes[#changes + 1] = event
-          else
-            target.changes, readers[target] = nil, nil
-          end
+          changes[#changes + 1] = event
         end
       end,
       on_reload = invalidate,
@@ -143,9 +137,7 @@ function M.relocate(offset, length, changes)
   return offset, false
 end
 
-function M.snapshot(config, origin, plan)
-  plan.max_bytes = config.max_bytes
-  local budget = config.max_bytes
+function M.snapshot(origin, plan, project)
   for i, t in ipairs(plan.targets) do
     t.id = 'file_' .. i
     t.ns = origin.span and origin.span.ns
@@ -153,35 +145,18 @@ function M.snapshot(config, origin, plan)
     if t.kind == 'selection' then
       t.buf, t.span, t.text = origin.buf, origin.span, origin.text
       t.linewise = t.span.linewise
-    elseif t.kind == 'new' then
-      t.text = ''
-    elseif t.bind_absent or t.path == '' then
+      if not scope.is_text(t.text) then return nil, 'binary' end
+    elseif t.kind ~= 'new' then
       t.buf = t.path == '' and origin.buf or loaded(t.path)
-      if not t.buf then return nil, 'missing' end
-      if api.nvim_buf_get_offset(t.buf, api.nvim_buf_line_count(t.buf)) > budget + 1 then
-        return nil, 'max_bytes'
-      end
-      t.text = table.concat(api.nvim_buf_get_lines(t.buf, 0, -1, true), '\n')
-    else
-      t.buf = loaded(t.path)
-      local text, err = scope.read(t.path, budget)
-      if not text then return nil, err end
-      t.text = text
+      if not t.buf and (t.bind_absent or t.path == '') then return nil, 'missing' end
     end
-    local ok, err = allowed(plan, t)
-    if not ok then return nil, err end
-    if not scope.is_text(t.text) then return nil, 'binary' end
-    budget = budget - #t.text
-    if budget < 0 then return nil, 'max_bytes' end
-    if t.kind == 'selection' then
-      local source, problem = M.source(plan, t)
-      if not source then return nil, problem end
-      t.source_fingerprint, t.source_revision = source.fingerprint, source.revision
-    else
-      t.source_fingerprint = vim.fn.sha256(t.text)
-      t.source_revision = M.revision(t.path, t.buf) or 'absent'
-    end
+    local source, err = M.source(plan, t)
+    if not source then return nil, err end
+    if t.kind == 'new' and source.text ~= '' then return nil, 'exists' end
+    if t.kind ~= 'selection' then t.text = source.text end
+    t.source_fingerprint, t.source_revision = source.fingerprint, source.revision
     if t.kind == 'file' and t.buf then watch(t) end
+    if project then project:checkpoint() end
   end
   return true
 end

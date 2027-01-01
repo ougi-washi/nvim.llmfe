@@ -22,7 +22,7 @@ local fake = {
     })
   end,
 }
-llmfe.setup({ key = ',a', provider = fake, context_bytes = 0, memory = { persist = false } })
+llmfe.setup({ key = ',a', provider = fake, discovery = false, memory = { persist = false } })
 vim.cmd('LLMFE uppercase in this file')
 assert(vim.wait(1000, function() return llmfe.status().phase == 'review' end, 5))
 local original = dots()

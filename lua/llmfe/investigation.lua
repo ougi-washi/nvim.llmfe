@@ -10,27 +10,18 @@ local verify = require('llmfe.verify')
 local M, Job = {}, {}
 Job.__index = Job
 
-function Job:timer(ms)
-  if self.clock and not self.clock:is_closing() then self.clock:close() end
-  self.clock = nil
-  if not ms then return end
-  self.deadline = report.now() + ms
-  self.clock = vim.defer_fn(function() self:finish('timeout') end, math.max(1, math.floor(ms)))
-end
-
 function Job:close_reviewer()
   if self.actor ~= self.session then self.actor:stop() end
   self.actor = self.session
 end
 
-function Job:stop(timeout)
+function Job:stop()
   if self.finished then return end
   self.finished = true
-  self:timer()
   if self.cancel_check then self.cancel_check() end
   if self.cancel_collect then self.cancel_collect() end
   self:close_reviewer()
-  self.session:cancel(self.plan.request_id, timeout)
+  self.session:cancel(self.plan.request_id)
 end
 
 function Job:finish(err)
@@ -54,7 +45,7 @@ function Job:finish(err)
     })
     if not ex.record:save() then self.session.warning = 'state' end
   end
-  self:stop(err == 'timeout')
+  self:stop()
   self.callback(err, self.proposal, ex.refs, self.checked, r)
 end
 
@@ -65,16 +56,14 @@ end
 
 local function reviewing(stage) return stage == 'independent_review' or stage == 'self_review' end
 
--- Always validate complete buffers locally. For a small selection cap
--- additional surrounding source sent to the reviewer at the context budget.
-local function payload(plan, checked, budget)
+-- Local checks use complete files. Without discovery reviewers may only
+-- see the ranges the user made editable.
+local function payload(plan, checked, discovery)
   local out, by_id = {}, {}
   for _, t in ipairs(plan.targets) do by_id[t.id] = t end
   for _, file in ipairs(checked.files) do
-    local extra = #file.before
-    for _, id in ipairs(file.ids) do extra = extra - #by_id[id].text end
-    if extra <= budget or by_id[file.id].kind == 'file' and not by_id[file.id].revision then
-      budget = math.max(0, budget - math.max(0, extra))
+    local target = by_id[file.id]
+    if discovery or target.kind == 'new' or target.kind == 'file' and not target.revision then
       out[#out + 1] = { path = file.path, before = file.before, after = file.after, ids = file.ids }
     else
       for _, id in ipairs(file.ids) do
@@ -92,7 +81,6 @@ function Job:ask(stage, details)
   if self.finished then return end
   local r, ex, actor = self.report, self.ex, self.actor
   local m = r.metrics
-  if m.rounds >= self.config.review.max_rounds then return self:finish('limit') end
   m.rounds = m.rounds + 1
   local phase = { stage = stage }
   local fresh = stage == 'independent_review'
@@ -119,7 +107,7 @@ function Job:ask(stage, details)
   local query_round = self.continuing and self.stage == stage and self.last_actor == actor
   phase.incremental = query_round and actor.caps and actor.caps.incremental
   if not phase.incremental and (reviewing(stage) or stage == 'correct') and self.checked then
-    phase.files = payload(self.plan, self.checked, self.config.context_bytes)
+    phase.files = payload(self.plan, self.checked, ex.enabled)
   end
   if details then
     phase.diagnostics, phase.approved, phase.questions = details.diagnostics, details.approved, details.questions
@@ -139,7 +127,7 @@ function Job:ask(stage, details)
     end
     if err then return self:finish(err) end
     r.capabilities = self.session.caps
-    local value, problem = protocol.decode(output, self.config.max_bytes)
+    local value, problem = protocol.decode(output)
     if not value then return self:finish(problem) end
     if value.queries then return self:query(value.queries, stage, details) end
     self:receive(value)
@@ -148,20 +136,12 @@ function Job:ask(stage, details)
       if self.finished then return end
       changed = refresh
       if err or refresh then return dispatch(err or 'context') end
-      phase.input_bytes = actor.caps.input_bytes
-      local body, problem, usage = prompt.build(req.id, self.plan, context, history, revision,
+      local body, usage = prompt.build(req.id, self.plan, context, history, revision,
         self.config.memory, batch, phase)
-      if not body then return dispatch(problem) end
       for k, v in pairs(body) do req[k] = v end
       m.prompt_bytes = m.prompt_bytes + usage.bytes
-      m.context_bytes = m.context_bytes + usage.context
-      m.peak_context_bytes = math.max(m.peak_context_bytes or 0, usage.context)
-      m.context_budget = self.config.context_bytes
-      if phase.input_bytes then
-        ex.room = math.min(m.context_budget, phase.input_bytes - usage.bytes + usage.context)
-        m.omitted = (m.omitted or 0) + usage.omitted
-        if usage.omitted > 0 then report.gap(r, 'context budget') end
-      end
+      m.retrieved_bytes = m.retrieved_bytes + usage.context
+      m.peak_retrieved_bytes = math.max(m.peak_retrieved_bytes or 0, usage.context)
       start = report.now()
       dispatch()
     end)
@@ -177,6 +157,7 @@ function Job:query(queries, stage, details)
   self:show(count == 0 and 'searching' or ('reading %d file%s'):format(count, count == 1 and '' or 's'))
   self.ex:query(queries, { reader = stage }, function(err)
     if err then return self:finish(err) end
+    self.asked = {}
     self.continuing = not self.replaying
     self.lookup_stage = stage
     if stage == 'independent_review' then self.review_lookup = true end
@@ -197,7 +178,8 @@ function Job:receive(value)
   if reviewing(self.stage) and #value.proposal.edits > 0 then return self:finish('schema') end
   if #targets > 0 and (not ex.enabled or self.revision) then return self:finish('scope') end
   for _, assumption in ipairs(value.assumptions or {}) do
-    if #r.assumptions < 32 and not vim.tbl_contains(r.assumptions, assumption) then
+    if not self.assumptions[assumption] then
+      self.assumptions[assumption] = true
       r.assumptions[#r.assumptions + 1] = assumption
     end
   end
@@ -205,17 +187,16 @@ function Job:receive(value)
   if ex:unresolved() then
     -- A directory listing cannot resolve a requested read. An unambiguous
     -- moved file may be inspected automatically before asking for a revision.
-    if self.session.caps.review and not self.recovered then
+    if self.session.caps.review then
       local reads = {}
       for name, candidates in pairs(ex.missing) do
         local choices = vim.tbl_keys(candidates)
-        if #choices == 2 and #reads < 8 then
+        if #choices == 2 then
           reads[#reads + 1] = { op = 'read', path = choices[1] == name and choices[2] or choices[1] }
         end
       end
       if #reads > 0 then
-        self.recovered = true
-        local parsed = protocol.decode({ queries = reads }, self.config.max_bytes)
+        local parsed = protocol.decode({ queries = reads })
         if parsed then return self:query(parsed.queries, self.stage) end
       end
     end
@@ -223,8 +204,11 @@ function Job:receive(value)
   end
   if #r.questions > 0 and #targets == 0 then
     ex:save()
-    if self.asked or not ex.enabled then return self:finish('context') end
-    self.asked = true
+    local questions = vim.list_extend({}, r.questions)
+    table.sort(questions)
+    local signature = self.stage .. vim.fn.sha256(vim.json.encode(questions))
+    if self.asked[signature] then return self:finish('cycle') end
+    self.asked[signature] = true
     self.continuing = true
     return self:ask(self.stage, { questions = r.questions })
   end
@@ -232,10 +216,11 @@ function Job:receive(value)
     if err then return self:finish(err) end
     if changed then return self:refresh() end
     if #targets > 0 then return self:expand(targets) end
-    local review = reviewing(self.stage)
-    if not review then
-      self.proposal = value.proposal
-      local checked, problem, diagnostics = validation.check(self.plan, self.proposal, self.config)
+    if reviewing(self.stage) then return self:findings(value) end
+    self.proposal = value.proposal
+    ex.project:run(function()
+      return validation.check(self.plan, self.proposal, self.config, ex.project)
+    end, function(checked, problem, diagnostics)
       self.checked = checked
       if not checked then
         r.diagnostics = diagnostics
@@ -253,59 +238,61 @@ function Job:receive(value)
       if r.recurrences > 0 then r.risk = 'uncertain' end
       self.criteria = value.verification or {}
       r.partial = value.status == 'partial'
-    end
-    ex.project:run(function()
-      return grounding.findings(ex.project, self.checked.files, value.findings)
-    end, function(found, issue)
-      if issue then return self:finish(issue) end
-      for _, f in ipairs(found) do
-        f.stage = self.stage
-        r.findings[#r.findings + 1] = f
-      end
-      if has_error(found) then return self:correct('finding', found) end
-      if value.status == 'blocked' then return self:finish('blocked') end
-      if review then
-        if value.status == 'partial' then r.partial = true end
-        if #self.criteria == 0 and #(value.verification or {}) > 0 then
-          local ok, reason = report.trace(r, self.plan, value.verification, self.checked)
-          if not ok then return self:finish(reason) end
-          self.criteria = value.verification
-        end
-        if self.stage == 'self_review' then
-          r.reviews.self = 'reviewed'
-          if value.risk and value.risk ~= 'low' then r.risk = value.risk end
-          return self:independent()
-        end
-        r.reviews.independent = 'reviewed'
-        self:close_reviewer()
-        return self:present()
-      end
-      self:investigate_impact()
+      self:findings(value)
     end)
+  end)
+end
+
+function Job:findings(value)
+  local ex, r = self.ex, self.report
+  ex.project:run(function()
+    return grounding.findings(ex.project, self.checked.files, value.findings)
+  end, function(found, issue)
+    if issue then return self:finish(issue) end
+    for _, f in ipairs(found) do
+      f.stage = self.stage
+      r.findings[#r.findings + 1] = f
+    end
+    if has_error(found) then return self:correct('finding', found) end
+    if value.status == 'blocked' then return self:finish('blocked') end
+    if reviewing(self.stage) then
+      if value.status == 'partial' then r.partial = true end
+      if #self.criteria == 0 and #(value.verification or {}) > 0 then
+        local ok, reason = report.trace(r, self.plan, value.verification, self.checked)
+        if not ok then return self:finish(reason) end
+        self.criteria = value.verification
+      end
+      if self.stage == 'self_review' then
+        r.reviews.self = 'reviewed'
+        if value.risk and value.risk ~= 'low' then r.risk = value.risk end
+        return self:independent()
+      end
+      r.reviews.independent = 'reviewed'
+      self:close_reviewer()
+      return self:present()
+    end
+    self:investigate_impact()
   end)
 end
 
 function Job:expand(items)
   local ex = self.ex
-  if not self.approve or self.expansions >= 3 then return self:finish('scope') end
+  if not self.approve then return self:finish('scope') end
   self:close_reviewer()
-  ex.project:run(function() return grounding.prepare(ex.project, self.plan, items, self.config) end,
+  ex.project:run(function() return grounding.prepare(ex.project, self.plan, items) end,
     function(pending, problem)
       if not pending then return self:finish(problem) end
-      self.expansions = self.expansions + 1
-      local remaining = self.deadline - report.now()
-      self:timer()
       self.report.stage = 'approval'
       self.approve(items, function(yes)
         if self.finished then return end
         if not yes then return self:finish('scope') end
-        self:timer(remaining)
         ex.project:run(function()
           if not ex.project:index() or ex.project.policy ~= ex.policy then return nil, 'context' end
-          return grounding.approve(ex.project, self.plan, pending, self.config)
+          return grounding.approve(ex.project, self.plan, pending)
         end, function(ok, err)
           if not ok then return self:finish(err) end
           self.report.required_targets = {}
+          self.failed, self.asked, ex.requested = {}, {}, {}
           ex:add(pending, true)
           self.proposal, self.checked = nil, nil
           self:ask('generate', { approved = items })
@@ -327,16 +314,14 @@ function Job:investigate_impact()
   for _, h in ipairs(self.checked.hunks) do
     local after = table.concat(h.variants[1], '\n')
     for word in table.concat(h.old, '\n'):gmatch('[%a_\128-\255][%w_\128-\255]*') do
-      if #word >= 2 and #word <= 256 and not words[word] and not after:find(word, 1, true) then
+      if not words[word] and not after:find(word, 1, true) then
         words[word] = true
         queries[#queries + 1] = { op = 'consumers', query = word }
-        if #queries >= 8 then break end
       end
     end
-    if #queries >= 8 then break end
   end
   if #queries == 0 then return self:verify() end
-  local parsed = protocol.decode({ queries = queries }, self.config.max_bytes)
+  local parsed = protocol.decode({ queries = queries })
   if not parsed then return self:finish('schema') end
   self:show('searching')
   ex:query(parsed.queries, { optional = true, reader = 'impact' }, function(err)
@@ -396,20 +381,30 @@ function Job:no_reviewer()
   self:present()
 end
 
+-- Invalid proposals can fail before reconstruction. Canonicalize their edits
+-- independently of object key order and the order of disjoint replacements.
+local function proposal_fingerprint(proposal)
+  local edits = {}
+  for i, edit in ipairs(proposal.edits) do
+    edits[i] = vim.fn.sha256(table.concat({ edit.target, edit.before, edit.after }, '\0'))
+  end
+  table.sort(edits)
+  return vim.fn.sha256(table.concat(edits))
+end
+
 function Job:correct(reason, items)
   local r, m = self.report, self.report.metrics
-  if not self.session.caps.review or m.corrections >= self.config.review.max_corrections then
+  if not self.session.caps.review then
     return self:finish(reason)
   end
-  local fingerprint = self.checked and self.checked.fingerprint or vim.fn.sha256(vim.json.encode(self.proposal))
-  local diagnostics = {}
-  for _, d in ipairs(items) do
-    diagnostics[#diagnostics + 1] = table.concat({ d.path or '', d.line or 0, d.message or d.cause or reason }, '\0')
-  end
-  table.sort(diagnostics)
-  local signature = vim.fn.sha256(reason .. '\0' .. table.concat(diagnostics, '\n'))
-  if self.failed[fingerprint] or self.failed[signature] then return self:finish('cycle') end
-  self.failed[fingerprint], self.failed[signature] = true, true
+  -- A change in wording or timestamp alone is not a new correction.
+  local fingerprint = self.checked and self.checked.fingerprint or proposal_fingerprint(self.proposal)
+  local signature = reason .. ':' .. fingerprint
+  if self.failed[signature] then return self:finish('cycle') end
+  self.failed[signature] = true
+  -- A new candidate can require another independent look at the same source.
+  -- The lookup cache remains valid, but the previous review's cycle does not.
+  self.asked, self.assumptions, self.ex.requested = {}, {}, {}
   m.corrections = m.corrections + 1
   for _, finding in ipairs(r.findings) do finding.superseded = true end
   self:close_reviewer()
@@ -448,11 +443,15 @@ function Job:present()
   end
   -- The editor may have moved since reconstruction, including while a
   -- verifier was running. Never attach passing evidence to a different file.
-  local current, err = validation.check(self.plan, self.proposal, self.config)
-  if not current then return self:finish(err) end
-  if not current.stale and current.fingerprint ~= self.checked.fingerprint then return self:finish('stale') end
-  self.checked = current
-  return self:finish(current.stale and 'stale' or nil)
+  local project = self.ex.project
+  project:run(function()
+    return validation.check(self.plan, self.proposal, self.config, project)
+  end, function(current, err)
+    if not current then return self:finish(err) end
+    if not current.stale and current.fingerprint ~= self.checked.fingerprint then return self:finish('stale') end
+    self.checked = current
+    self:finish(current.stale and 'stale' or nil)
+  end)
 end
 
 function Job:collect()
@@ -478,7 +477,7 @@ end
 function Job:refresh()
   local r = self.report
   local m = r.metrics
-  if (m.refreshes or 0) >= 2 then return self:finish('context') end
+  self.failed, self.asked, self.assumptions = {}, {}, {}
   m.refreshes = (m.refreshes or 0) + 1
   self:close_reviewer()
   self.cancel_collect()
@@ -492,9 +491,8 @@ function M.start(config, session, origin, plan, revision, progress, cb, approve)
   local job = setmetatable({
     config = config, session = session, actor = session, plan = plan, revision = revision, origin = origin,
     progress = progress, callback = cb, approve = approve, started = report.now(), failed = {},
-    report = report.new(plan.request_id), expansions = 0,
+    report = report.new(plan.request_id), asked = {}, assumptions = {},
   }, Job)
-  job:timer(config.timeout)
   job:collect()
   return function() job:stop() end
 end

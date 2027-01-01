@@ -4,30 +4,44 @@ local editor, mapping, callback
 local defaults = {
   provider = 'codex',
   key = '<leader>a',
-  timeout = 120000,
   exclude = { '**/vendor/**', '**/generated/**', '**/.env*' },
-  memory = { persist = true, compact = 'after_review' },
-  review = { independent = 'auto', max_corrections = 2, max_rounds = 20 },
-  context_bytes = 32768,
-  max_files = 50,
-  max_bytes = 262144,
+  discovery = true,
+  review = { independent = 'auto' },
+  verification = false,
+  memory = { persist = true, compact = 'after_review', instructions = {}, conventions = {} },
 }
 
-local function validate(opts)
+local optional = { model = true, effort = true, fast = true, root = true, url = true,
+  command = true, providers = true, semantic = true }
+
+local function configure(options)
   local function check(name, condition)
     if not condition then error('llmfe: ' .. name, 4) end
   end
   local function strings(xs)
-    return vim.islist(xs) and vim.iter(xs):all(function(s) return type(s) == 'string' and s ~= '' end)
+    return type(xs) == 'table' and vim.islist(xs)
+      and vim.iter(xs):all(function(s) return type(s) == 'string' and s ~= '' end)
   end
-  for _, name in ipairs({ 'timeout', 'max_files', 'max_bytes', 'context_bytes' }) do
-    local n = opts[name]
-    check(name, type(n) == 'number' and n % 1 == 0 and n >= (name == 'context_bytes' and 0 or 1))
+  check('options', type(options) == 'table')
+  for key in pairs(options) do
+    check(tostring(key), defaults[key] ~= nil or optional[key])
+  end
+  local opts = vim.tbl_extend('force', defaults, options)
+  for _, name in ipairs({ 'review', 'memory' }) do
+    check(name, type(opts[name]) == 'table')
+    for field in pairs(opts[name]) do
+      check(name .. '.' .. tostring(field), defaults[name][field] ~= nil)
+    end
+    opts[name] = vim.tbl_extend('force', defaults[name], opts[name])
   end
   for _, name in ipairs({ 'model', 'effort', 'url' }) do
     check(name, opts[name] == nil or type(opts[name]) == 'string' and opts[name] ~= '')
   end
   check('key', opts.key == false or type(opts.key) == 'string')
+  check('provider', type(opts.provider) == 'table' or type(opts.provider) == 'string' and opts.provider ~= '')
+  check('providers', opts.providers == nil or type(opts.providers) == 'table')
+  check('root', opts.root == nil or type(opts.root) == 'function' or type(opts.root) == 'string' and opts.root ~= '')
+  check('discovery', type(opts.discovery) == 'boolean')
   check('fast', opts.fast == nil or type(opts.fast) == 'boolean')
   check('command', opts.command == nil or strings(opts.command) and #opts.command > 0)
   check('exclude', strings(opts.exclude))
@@ -36,25 +50,17 @@ local function validate(opts)
   check('semantic', opts.semantic == nil or type(opts.semantic) == 'function')
   check('review.independent', opts.review.independent == false
     or vim.tbl_contains({ 'auto', 'always', 'required' }, opts.review.independent))
-  for _, field in ipairs({ 'max_corrections', 'max_rounds' }) do
-    local value = opts.review[field]
-    check('review.' .. field, type(value) == 'number' and value % 1 == 0
-      and value >= (field == 'max_rounds' and 1 or 0) and value <= 128)
-  end
   require('llmfe.verify').check(opts.verification)
   for _, name in ipairs({ 'instructions', 'conventions' }) do
     local value = opts.memory[name]
-    check('memory.' .. name, value == nil or type(value) == 'string' or strings(value))
+    check('memory.' .. name, type(value) == 'string' or strings(value))
   end
+  return opts
 end
 
 function M.setup(options)
   if vim.fn.has('nvim-0.12') == 0 then error('llmfe: nvim 0.12+') end
-  options = options or {}
-  local opts = vim.tbl_extend('force', defaults, options)
-  opts.memory = vim.tbl_extend('force', defaults.memory, options.memory or {})
-  opts.review = vim.tbl_extend('force', defaults.review, options.review or {})
-  validate(opts)
+  local opts = configure(options == nil and {} or options)
   if editor then editor:close() end
   if mapping then
     for _, mode in ipairs({ 'n', 'x' }) do

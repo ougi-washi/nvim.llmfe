@@ -3,6 +3,7 @@ local range = require('llmfe.range')
 local targets = require('llmfe.targets')
 local transaction = require('llmfe.transaction')
 local memory = require('llmfe.memory')
+local scope = require('llmfe.scope')
 local M = {}
 
 local function here()
@@ -109,11 +110,6 @@ function M:display(issue)
   self.workspace:refresh()
 end
 
-local function excerpt(s, limit)
-  if #s <= limit then return s end
-  return vim.fn.strcharpart(s, 0, limit) .. '…'
-end
-
 function M:decide(accept)
   if self.phase ~= 'review' then return end
   if not self.view:contains(here()) then return self:pause() end
@@ -124,19 +120,25 @@ function M:decide(accept)
   local proposed = table.concat(h.variants[h.variant], '\n')
   local original, current = transaction.fingerprints(self, h)
   local evidence = h.evidence[h.variant]
+  if #evidence.refs > 0 and not evidence.locations then
+    evidence.locations = memory.references(evidence.refs)
+  end
+  self.plan.instruction_hash = self.plan.instruction_hash or vim.fn.sha256(self.plan.instruction)
   local choice = {
     path = h.target.relative,
-    instruction = excerpt(self.plan.instruction, 512),
-    instruction_hash = vim.fn.sha256(self.plan.instruction),
+    instruction = self.plan.instruction,
+    instruction_hash = self.plan.instruction_hash,
+    selection = not self.config.discovery and memory.selection(h.target) or nil,
+    new_file = h.target.kind == 'new' or nil,
     source = original,
     identity = memory.identity(before, proposed),
     context = memory.summary(evidence.report, h.target.relative),
     accepted = accept,
     fingerprint = current or original,
-    before = excerpt(before, 192),
-    after = excerpt(proposed, 192),
+    before = before,
+    after = proposed,
     refinement = evidence.refinement,
-    references = #evidence.refs > 0 and memory.references(evidence.refs) or nil,
+    references = evidence.locations,
   }
   self.decisions[#self.decisions + 1] = choice
   self.session:record(self.origin.root, choice)
@@ -149,17 +151,19 @@ end
 function M:settle()
   if not self.decisions or #self.decisions == 0 then return end
   local result, rollback = transaction.finish(self)
+  local rules = {}
   for i, record in ipairs(self.decisions) do
     local h = self.hunks[i]
     local t = h.target
     if t.buf and api.nvim_buf_is_loaded(t.buf) and api.nvim_buf_get_name(t.buf) == t.path then
       local position = h.applied and range.position(h.applied)
-      if position then
+      if position and (t.path == '' or scope.allowed(self.plan.root, t.path, self.plan.exclude,
+          t.kind == 'new' or t.bind_absent) and not scope.ignored(self.plan.root, t.relative, rules, false, true)) then
         local ok, current = pcall(range.read, position)
         if ok and not vim.deep_equal(current, h.variants[h.variant]) then
           local live = table.concat(current, '\n')
-          if require('llmfe.scope').is_text(live) and not require('llmfe.project').sensitive(live) then
-            record.live = excerpt(live, 192)
+          if scope.is_text(live) and not require('llmfe.project').sensitive(live) then
+            record.live = live
           end
         end
       end
@@ -171,7 +175,7 @@ function M:settle()
   end
   self.rollback = rollback
   if self.finalize_review and self:finalize_review(result) then return end
-  self.session:finish(self.origin.root, self.decisions, self.plan.policy)
+  self.session:finish(self.origin.root, self.decisions, self.plan.policy, self.plan.exclude)
 end
 
 -- An untouched proposed file leaves no blank buffer behind after rejection.

@@ -65,7 +65,7 @@ end
 
 local function valid(value, spec)
   if spec.type == 'array' then
-    if not vim.islist(value) or #value > 32 then return false end
+    if not vim.islist(value) then return false end
     for _, entry in ipairs(value) do
       if not valid(entry, spec.items) then return false end
     end
@@ -76,7 +76,7 @@ local function valid(value, spec)
       if not valid(value[field], child) then return false end
     end
     if value.line then
-      if value.last < value.line or #value.path > 2048 or value.path:find('%c') then return false end
+      if value.last < value.line or value.path:find('%c') then return false end
       if value.path ~= '' and scope.excluded(value.path, {}) then return false end
       if not value.evidence:find('%S') or not value.correction:find('%S') then return false end
       if value.dependency and (value.path == '' or not value.dependency:find('%S')) then return false end
@@ -86,15 +86,14 @@ local function valid(value, spec)
     end
     return true
   elseif spec.type == 'integer' then
-    return type(value) == 'number' and value >= 1 and value <= 2147483647 and value % 1 == 0
+    return type(value) == 'number' and value >= 1 and value % 1 == 0
   end
-  return type(value) == 'string' and #value <= 4096 and scope.is_text(value)
+  return type(value) == 'string' and scope.is_text(value)
     and not value:find('[%z\1-\8\11-\31\127]') and (not spec.enum or vim.tbl_contains(spec.enum, value))
 end
 
-function M.decode(output, limit)
+function M.decode(output)
   if type(output) == 'string' then
-    if #output > limit * 8 + 4096 then return nil, 'max_bytes' end
     local ok, decoded = pcall(vim.json.decode, output)
     if not ok then return nil, 'json' end
     output = decoded
@@ -110,7 +109,7 @@ function M.decode(output, limit)
   end
   if envelope.edits == nil and (next(meta) or envelope.queries) then envelope.edits = {} end
   if not vim.islist(envelope.edits) then return nil, 'schema' end
-  local result, err = lookup.decode(envelope, limit)
+  local result, err = lookup.decode(envelope)
   if not result then return nil, err end
   if result.queries and meta.required_targets and #meta.required_targets > 0 then return nil, 'schema' end
   return vim.tbl_extend('force', result, meta)

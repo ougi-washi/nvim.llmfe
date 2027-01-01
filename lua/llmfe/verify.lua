@@ -18,9 +18,17 @@ local function strings(list)
   end)
 end
 
+local settings = { checks = true, parallel = true, timeout = true, max_bytes = true }
+local check_fields = {
+  name = true, command = true, paths = true, symbols = true, depends_on = true,
+  required = true, timeout = true, toolchain = true, cache = true, mode = true, cases = true,
+  warmup = true, samples = true, max_ratio = true, max_allocation_ratio = true,
+}
+
 function M.check(options)
   if options == nil or options == false then return true end
   valid(type(options) == 'table' and vim.islist(options.checks) and #options.checks <= 32, 'checks')
+  for key in pairs(options) do valid(settings[key], tostring(key)) end
   valid(integer(options.parallel, 1, 8), 'parallel')
   valid(integer(options.timeout, 1, 600000), 'timeout')
   valid(integer(options.max_bytes, 1, 67108864), 'max_bytes')
@@ -28,6 +36,7 @@ function M.check(options)
   for _, s in ipairs(options.checks) do
     valid(type(s) == 'table' and type(s.name) == 'string' and not names[s.name]
       and #s.name <= 64 and s.name:match('^[%w_%.%-]+$'), 'name')
+    for key in pairs(s) do valid(check_fields[key], 'checks.' .. tostring(key)) end
     names[s.name] = s
     valid(strings(s.command) and #s.command > 0, 'command')
     local exe = s.command[1]
@@ -268,7 +277,7 @@ function M.run(config, project, files, done, refs, criteria)
         report.cache_hits = report.cache_hits + (item.cache_hits or 0)
         for _, entry in ipairs(item.diagnostics) do
           entry.check = item.name
-          if #report.diagnostics < 32 then report.diagnostics[#report.diagnostics + 1] = entry end
+          report.diagnostics[#report.diagnostics + 1] = entry
         end
       end
     end

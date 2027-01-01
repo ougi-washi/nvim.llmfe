@@ -4,6 +4,8 @@ local levels = { low = true, medium = true, high = true, xhigh = true, max = tru
 function driver.command(c, req)
   local cfg = c.config
   local argv = vim.deepcopy(cfg.command or { 'claude' })
+  local path = c:prompt_file(req.system)
+  if not path then return nil, 'workspace' end
   vim.list_extend(argv, {
     '-p',
     '--verbose',
@@ -18,8 +20,8 @@ function driver.command(c, req)
     '--tools=',
     '--disallowedTools',
     'mcp__*',
-    '--system-prompt',
-    req.system,
+    '--system-prompt-file',
+    path,
     '--json-schema',
     -- The process outlives this turn's editable target IDs.
     vim.json.encode(req.session_schema or req.schema),

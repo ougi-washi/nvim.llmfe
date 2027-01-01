@@ -4,10 +4,10 @@ local M = {}
 
 -- Give an interrupt a short chance to preserve the live session. A stuck
 -- initializer or a missing terminal event must not block the next request.
-function M.interrupt(job, timeout, disconnect)
+function M.interrupt(job, disconnect)
   if job.cancelled then return false end
   job.cancelled = true
-  job.cancel_timer = vim.defer_fn(function() disconnect('cancelled') end, math.min(2500, timeout or 2500))
+  job.cancel_timer = vim.defer_fn(function() disconnect('cancelled') end, 2500)
   return true
 end
 
@@ -37,7 +37,7 @@ function M.spawn(argv, opts)
   opts = opts or {}
   if type(argv) ~= 'table' or type(argv[1]) ~= 'string' then return nil, 'command' end
   local child, stopped, failed
-  local pieces, bytes = {}, 0
+  local pieces = {}
   local proc = {}
 
   function proc:alive() return not stopped and child ~= nil and not child:is_closing() end
@@ -72,19 +72,20 @@ function M.spawn(argv, opts)
     if stopped then return end
     if err then return fail('read') end
     if not chunk then
-      if bytes > 0 then return fail('truncated') end
-      return
+      if #pieces > 0 then return fail('truncated') end
+      -- A child can close stdout while still waiting for stdin. There can
+      -- be no more RPC replies, even if the last frame was complete.
+      if opts.stdout_done and opts.stdout_done() then return end
+      return fail('exit')
     end
     local start = 1
     while start <= #chunk and not stopped do
       local nl = chunk:find('\n', start, true)
       local piece = chunk:sub(start, nl and nl - 1 or #chunk)
-      bytes = bytes + #piece
-      if bytes > 16 * 1024 * 1024 then return fail('oversize') end
       pieces[#pieces + 1] = piece
       if not nl then break end
       local line = table.concat(pieces)
-      pieces, bytes = {}, 0
+      pieces = {}
       if line:find('%S') then
         local ok, msg = pcall(vim.json.decode, line)
         if not ok or type(msg) ~= 'table' then return fail('json') end

@@ -2,7 +2,6 @@
 -- never via DNS, redirects, proxies, or a command carrying prompts/secrets.
 local uv = vim.uv
 local M = {}
-local max_head, max_body = 65536, 16 * 1024 * 1024
 
 local function prepare(opts)
   local url = opts.url
@@ -49,59 +48,70 @@ end
 -- Handle framing separately from decoding. Both Bun and local model servers
 -- may keep the socket open after sending the last chunk.
 local function parser(finish)
-  local status, size, chunked
-  local buf, body, bytes = '', {}, 0
+  local status, size, chunked, remaining
+  local header, fragments, body, bytes = {}, {}, {}, 0
   local function done() finish(nil, table.concat(body), status) end
+
+  -- Only buffer incomplete framing lines. Payload fragments go straight to
+  -- the body, even when one large HTTP chunk spans many socket reads.
   return function(err, data)
     if err then return finish('read') end
     if not data then
       if not status or chunked or (size and size ~= bytes) then return finish('truncated') end
       return done()
     end
-    if not status then
-      buf = buf .. data
-      local eoh = buf:find('\r\n\r\n', 1, true)
-      if (eoh or #buf) > max_head then return finish('oversize') end
-      if not eoh then return end
-      local head = buf:sub(1, eoh - 1):lower()
-      data, buf = buf:sub(eoh + 4), ''
-      status = tonumber(head:match('^http/1%.[01] (%d%d%d)'))
-      if not status then return finish('http') end
-      if status < 200 or status >= 300 then return finish('http_' .. status, nil, status) end
-      if status == 204 or status == 205 then return done() end
-      size = tonumber(head:match('\r\ncontent%-length:%s*(%d+)'))
-      if size and size > max_body then return finish('oversize') end
-      chunked = head:find('\r\ntransfer%-encoding:%s*chunked') ~= nil
-    end
-    bytes = bytes + #data
-    if bytes > max_body then return finish('oversize') end
-    if not chunked then
-      body[#body + 1] = data
-      if size == bytes then return done() end
-      if size and bytes > size then return finish('http') end
-      return
-    end
-    buf = buf .. data
-    while true do
-      local eol = buf:find('\r\n', 1, true)
-      if not eol then return end
-      local n = tonumber(buf:sub(1, eol - 1):match('^([%da-fA-F]+)') or '', 16)
-      if not n or n > max_body then return finish('http') end
-      if n == 0 then return done() end
-      if #buf < eol + n + 3 then return end
-      if buf:sub(eol + n + 2, eol + n + 3) ~= '\r\n' then return finish('http') end
-      body[#body + 1] = buf:sub(eol + 2, eol + n + 1)
-      buf = buf:sub(eol + n + 4)
+    local pos = 1
+    while pos <= #data do
+      if status and not chunked then
+        local part = data:sub(pos)
+        bytes = bytes + #part
+        if size and bytes > size then return finish('http') end
+        body[#body + 1] = part
+        if size == bytes then return done() end
+        return
+      elseif remaining and remaining > 0 then
+        local n = math.min(remaining, #data - pos + 1)
+        body[#body + 1] = data:sub(pos, pos + n - 1)
+        remaining, pos = remaining - n, pos + n
+      else
+        local nl = data:find('\n', pos, true)
+        fragments[#fragments + 1] = data:sub(pos, nl and nl - 1 or #data)
+        if not nl then return end
+        local line = table.concat(fragments)
+        fragments, pos = {}, nl + 1
+        if line:sub(-1) ~= '\r' then return finish('http') end
+        line = line:sub(1, -2)
+        if not status then
+          if line ~= '' then
+            header[#header + 1] = line
+          else
+            local head = table.concat(header, '\r\n'):lower()
+            header = nil
+            status = tonumber(head:match('^http/1%.[01] (%d%d%d)'))
+            if not status then return finish('http') end
+            if status < 200 or status >= 300 then return finish('http_' .. status, nil, status) end
+            size = tonumber(head:match('\r\ncontent%-length:%s*(%d+)'))
+            chunked = head:find('\r\ntransfer%-encoding:%s*chunked') ~= nil
+            if status == 204 or status == 205 or (size == 0 and not chunked) then return done() end
+          end
+        elseif remaining == 0 then
+          if line ~= '' then return finish('http') end
+          remaining = nil
+        else
+          remaining = tonumber(line:match('^(%x+)') or '', 16)
+          if not remaining or remaining < 0 then return finish('http') end
+          if remaining == 0 then return done() end
+        end
+      end
     end
   end
 end
 
 function M.request(opts, cb)
-  local tcp, timer, finished
+  local tcp, finished
   local function finish(err, body, status)
     if finished then return end
     finished = true
-    if timer then timer:close() end
     if tcp then tcp:close() end
     vim.schedule(function()
       local value
@@ -122,13 +132,11 @@ function M.request(opts, cb)
     finish(err)
     return cancel
   end
-  timer = uv.new_timer()
   tcp = uv.new_tcp()
-  if not tcp or not timer then
+  if not tcp then
     finish('socket')
     return cancel
   end
-  timer:start(opts.timeout or 120000, 0, function() finish('timeout') end)
   local pending = tcp:connect(request.host, request.port, function(connect_err)
     if finished then return end
     if connect_err then return finish('connect') end

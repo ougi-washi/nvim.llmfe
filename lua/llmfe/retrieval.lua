@@ -2,27 +2,31 @@ local syntax = require('llmfe.syntax')
 local M = {}
 local identifier = '[%w_\128-\255]+'
 
-local function tokens(weights, text, boost, skip)
+local function tokens(project, weights, text, boost, skip)
+  local index = 0
   for word in text:gmatch(identifier) do
-    if #word <= 512 and (boost > 1 or not word:match('^%d+$')) and not (skip and skip[word]) then
+    index = index + 1
+    if index % 1024 == 0 then project:checkpoint() end
+    if (boost > 1 or not word:match('^%d+$')) and not (skip and skip[word]) then
       local score = boost * (1 + math.log(#word)) * (#word < 3 and 0.3 or 1)
       weights[word] = math.max(weights[word] or 0, score)
     end
   end
 end
 
-function M.terms(origin, plan)
+function M.terms(project, origin, plan)
   local terms = {}
-  tokens(terms, origin.text or vim.api.nvim_buf_get_lines(origin.buf, origin.row, origin.row + 1, false)[1] or '', 1)
+  local text = origin.text or vim.api.nvim_buf_get_lines(origin.buf, origin.row, origin.row + 1, false)[1]
+  tokens(project, terms, text or '', 1)
   for _, target in ipairs(plan.targets) do
-    if target.text then tokens(terms, target.text, 1) end
+    if target.text and target.text ~= text then tokens(project, terms, target.text, 1) end
     if target.relative and target.relative ~= '' then
       local base = vim.fs.basename(target.relative)
-      tokens(terms, base:match('^(.+)%.[^.]+$') or base, 1.15)
+      tokens(project, terms, base:match('^(.+)%.[^.]+$') or base, 1.15)
     end
   end
-  tokens(terms, plan.instruction, 1.6)
-  for word in plan.instruction:gmatch('[`]([^`]+)[`]') do tokens(terms, word, 3) end
+  tokens(project, terms, plan.instruction, 1.6)
+  for word in plan.instruction:gmatch('[`]([^`]+)[`]') do tokens(project, terms, word, 3) end
   return terms
 end
 
@@ -39,33 +43,35 @@ local function reuse(project, saved)
   if vim.tbl_count(changed) > 16 then return end
   local hits = {}
   for word, rows in pairs(saved.hits) do
-    if not rows then return end -- A saturated set needs ranking from scratch.
     local keep = {}
     for _, hit in ipairs(rows) do
       if project.names[hit.path] and not changed[hit.path] then keep[#keep + 1] = hit end
     end
-    hits[word] = keep
+    if #keep > 0 then hits[word] = keep end
     project:checkpoint()
   end
   project.stats.incremental = (project.stats.incremental or 0) + 1
   return hits, changed
 end
 
-local function occurrences(project, terms)
+local function occurrences(project, terms, covered)
   local words = vim.tbl_keys(terms)
   table.sort(words)
   local input = table.concat(words, '\n') .. '\n'
   local key, inventory = vim.fn.sha256(input), project.inventory
+  if covered and next(covered) then
+    local names = vim.tbl_keys(covered)
+    table.sort(names)
+    key = key .. vim.fn.sha256(table.concat(names, '\0'))
+  end
   inventory.postings = inventory.postings or {}
   local hits, subset = reuse(project, inventory.postings[key])
   if hits and not next(subset) then
     project.stats.cache_hits = project.stats.cache_hits + 1
     return hits
   end
-  local max_rows = math.max(8, math.min(4096, math.floor(65536 / #words)))
   hits = hits or {}
   local function found(index, word, path, row)
-    if hits[word] == false or index[word] == false then return end
     local set = index[word]
     if not set then
       set = {}
@@ -73,35 +79,44 @@ local function occurrences(project, terms)
     end
     local prev = set[#set]
     if prev and prev.row == row and prev.path == path then return end
-    local prior = index ~= hits and hits[word]
-    if #set + (prior and #prior or 0) >= max_rows then
-      index[word] = false
-    else
-      set[#set + 1] = { path = path, row = row }
-    end
+    set[#set + 1] = { path = path, row = row }
   end
   if not subset and project.has_rg then
-    local tail = ''
+    -- Paths end in NUL and matches end in LF. Join a spanning field only
+    -- when complete, even for identifiers larger than a pipe read.
+    local fragments, path = {}
     local function parse(_, chunk)
       if not chunk then return end
-      local data, start = tail .. chunk, 1
-      while true do
-        local nul, stop, line, word = data:find('%z(%d+):([^\n]*)\n', start)
-        if not nul then break end
-        local path = data:sub(start, nul - 1):gsub('^%./', '')
-        if terms[word] and project.names[path] and not project.live[path] then
-          found(hits, word, path, tonumber(line))
+      local start = 1
+      while start <= #chunk do
+        local stop = chunk:find(path and '\n' or '\0', start, true)
+        if not stop then
+          fragments[#fragments + 1] = chunk:sub(start)
+          break
+        end
+        local field = chunk:sub(start, stop - 1)
+        if #fragments > 0 then
+          fragments[#fragments + 1] = field
+          field, fragments = table.concat(fragments), {}
+        end
+        if not path then
+          path = field:gsub('^%./', '')
+        else
+          if project.names[path] and not project.live[path] and not (covered and covered[path]) then
+            local line, word = field:match('^(%d+):(.*)$')
+            if terms[word] then found(hits, word, path, tonumber(line)) end
+          end
+          path = nil
         end
         start = stop + 1
       end
-      tail = data:sub(start)
     end
     local _, code = project:rg(
       { '-n', '-o', '-F', '-w', '--no-heading', '--with-filename', '--file=-', '.' }, input, parse
     )
     if code == 0 or code == 1 then subset = project.live else hits = {} end
   end
-  for name in pairs(subset or project.names) do
+  local function scan(name)
     local staged, scanned = {}, 0
     local ok = project:lines(name, function(line, row)
       for word in line:gmatch(identifier) do
@@ -112,13 +127,16 @@ local function occurrences(project, terms)
     end)
     if ok then
       for word, rows in pairs(staged) do
-        if rows and hits[word] then vim.list_extend(hits[word], rows) else hits[word] = rows end
+        if hits[word] then vim.list_extend(hits[word], rows) else hits[word] = rows end
       end
     end
+  end
+  for name in pairs(subset or project.names) do
+    if not (covered and covered[name]) then scan(name) end
     project:checkpoint()
   end
   local size = 0
-  for _, rows in pairs(hits) do size = size + (rows and #rows or 1) end
+  for _, rows in pairs(hits) do size = size + #rows end
   if size <= 8192 and inventory.revision == project.revision then
     if vim.tbl_count(inventory.postings) >= 8 then inventory.postings = {} end
     inventory.postings[key] = { revision = project.revision, versions = project.versions, hits = hits }
@@ -126,7 +144,7 @@ local function occurrences(project, terms)
   return hits
 end
 
-function M.order(spots)
+local function order(spots)
   table.sort(spots, function(a, b)
     if a.score ~= b.score then return a.score > b.score end
     if a.path ~= b.path then return a.path < b.path end
@@ -137,8 +155,10 @@ end
 -- Exact symbol identities and syntax receive the strongest ranking. In
 -- their absence, prefer co-occurrence, rare terms, nearby definitions,
 -- modified buffers, and shorter dependency paths. Frequency is per line.
-function M.rank(project, terms, spots, scale, distance)
+function M.rank(project, terms, spots, scale, distance, covered)
   if not next(terms) then return end
+  -- A full file already in the request needs no lexical excerpts.
+  if covered and not vim.iter(project.files):any(function(name) return not covered[name] end) then return end
   for _, name in ipairs(project.files) do
     local base = vim.fs.basename(name)
     local stem = base:match('^(.+)%.[^.]+$')
@@ -153,9 +173,10 @@ function M.rank(project, terms, spots, scale, distance)
     project:checkpoint()
   end
   local groups, folder = {}, vim.fs.dirname(project.source or '')
-  for word, set in pairs(occurrences(project, terms)) do
-    local weight = set and scale * terms[word] / math.sqrt(#set)
-    for i, hit in ipairs(set or {}) do
+  for word, set in pairs(occurrences(project, terms, covered)) do
+    local weight = scale * terms[word] / math.sqrt(#set)
+    local lower = word:lower()
+    for i, hit in ipairs(set) do
       local file = groups[hit.path] or {}
       groups[hit.path] = file
       local spot = file[hit.row]
@@ -169,7 +190,7 @@ function M.rank(project, terms, spots, scale, distance)
         file[hit.row] = spot
         spots[#spots + 1] = spot
       end
-      local affinity = hit.path:lower():find(word:lower(), 1, true) and 2 or 1
+      local affinity = hit.path:lower():find(lower, 1, true) and 2 or 1
       local value = weight * affinity * spot.boost
       spot.score = spot.score + value
       spot.symbols[word] = value
@@ -182,18 +203,21 @@ function M.rank(project, terms, spots, scale, distance)
   end
 end
 
-function M.enrich(project, spots, max, focus)
-  M.order(spots)
-  local checked = 0
+function M.enrich(project, spots, focus)
+  local readers = {}
   for _, hit in ipairs(spots) do
-    if checked >= max then break end
-    if not hit.part and not hit.checked and project.names[hit.path] then
-      checked = checked + 1
-      hit.checked = true
-      if hit.symbols then
+    if not hit.part and project.names[hit.path] then
+      local inspect = readers[hit.path]
+      if inspect == nil then
+        inspect = syntax.reader(project, hit.path) or false
+        readers[hit.path] = inspect
+      end
+      if not inspect then
+        hit.score = 0
+      elseif hit.symbols then
         local best = -1
         for word, strength in pairs(hit.symbols) do
-          local info = syntax.at(project, hit.path, hit.row, word)
+          local info = inspect(hit.row, word)
           if not info or not info.skip then
             local bonus = info and info.relation and (info.relation == 'caller' and 4 or 10) or 0
             local score = strength + bonus / (hit.distance or 1)
@@ -209,15 +233,15 @@ function M.enrich(project, spots, max, focus)
           hit.score = hit.score + best - hit.symbols[hit.symbol]
         end
       else
-        hit.syntax = syntax.at(project, hit.path, hit.row, hit.symbol)
+        hit.syntax = inspect(hit.row, hit.symbol)
       end
-      if focus and (hit.relation == focus or focus == 'consumers' and hit.relation == 'caller') then
+      if focus and hit.score > 0 and (hit.relation == focus or focus == 'consumers' and hit.relation == 'caller') then
         hit.score = hit.score + 120
       end
       project:checkpoint()
     end
   end
-  M.order(spots)
+  order(spots)
 end
 
 local definitions = {
@@ -250,26 +274,25 @@ function M.observe(project, part, hit)
   end
   local function add(key)
     local list = project.evidence[key]
-    for i, old in ipairs(list) do
-      if old.path == part.path and old.line == part.line and old.symbol == part.symbol then
-        list[i] = fact
-        return
-      end
-    end
-    if #list < 128 then list[#list + 1] = fact end
+    local indexes = project.observed[key] or {}
+    project.observed[key] = indexes
+    local id = table.concat({ part.path, part.line, part.symbol or '' }, '\0')
+    local index = indexes[id] or #list + 1
+    list[index], indexes[id] = fact, index
   end
   if group then add(group) end
   if group == 'resolved_symbols' then add('dependencies') end
   if contract then add('contracts') end
 end
 
-function M.follow(pending, known, part, hit)
+function M.follow(project, pending, known, part, hit)
   local words = {}
-  for i, line in ipairs(vim.split(part.text, '\n', { plain = true })) do
-    local distance = math.abs(i + part.line - 1 - hit.row)
-    if distance < 2 or hit.syntax and hit.syntax.range then
-      tokens(words, line, 1 / (1 + math.log(1 + distance)), known)
-    end
+  local row = part.line
+  for line in vim.gsplit(part.text, '\n', { plain = true }) do
+    local distance = math.abs(row - hit.row)
+    tokens(project, words, line, 1 / (1 + math.log(1 + distance)), known)
+    row = row + 1
+    if row % 256 == 0 then project:checkpoint() end
   end
   local factor = 1 / (1 + math.log(1 + vim.tbl_count(words)) / 3)
   for word, weight in pairs(words) do
@@ -306,10 +329,10 @@ function M.guides(project, plan, spots)
           local row = 0
           for line in vim.gsplit(doc.text, '\n', { plain = true }) do
             row = row + 1
+            if row % 256 == 0 then project:checkpoint() end
             local lower = line:lower()
             if lower:find('%f[%a]test') or lower:find('%f[%a]build') or lower:find('%f[%a]lint') then
               spots[#spots + 1] = { path = name, row = row, score = 6, relation = 'validation' }
-              break
             end
           end
         end

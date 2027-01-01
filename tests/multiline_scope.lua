@@ -35,7 +35,7 @@ print('ok - multiline scope header · literal pasted body · explicit exclusions
 local llmfe, api, calls = require('llmfe'), vim.api, {}
 api.nvim_buf_set_lines(0, 0, -1, true, { 'source', 'untouched' })
 llmfe.setup({
-  context_bytes = 0,
+  discovery = false,
   memory = { persist = false },
   provider = {
     request = function(req, cb)

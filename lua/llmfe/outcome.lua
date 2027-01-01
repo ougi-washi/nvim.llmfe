@@ -106,7 +106,7 @@ function M.finish(editor, result)
       workspace.failure = { root = root, id = id, reason = actual.status }
       workspace:refresh()
     end
-    session:finish(root, decisions, policy)
+    session:finish(root, decisions, policy, project.exclude)
   end, r.coverage.references, criteria)
   check.cancel = function()
     stop()

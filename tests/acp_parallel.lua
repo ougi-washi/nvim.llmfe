@@ -57,7 +57,7 @@ local function done(frame) result(frame, { stopReason = 'end_turn' }) end
 local a = require('llmfe.providers.acp').new()
 local fork = a.fork
 local b = fork()
-local config = { root = root, max_bytes = 256, timeout = 10 }
+local config = { root = root }
 a.start(config)
 b.start(config)
 local first, second = ask(a, 'one'), ask(b, 'two')
@@ -90,7 +90,7 @@ local abandoned, kept = ask(a, 'abort'), ask(b, 'ok')
 local abort, pending = take('session/prompt'), take('session/prompt')
 a.cancel(1)
 assert(take('session/cancel').params.sessionId == left)
-assert(vim.wait(500, function() return abandoned.done end, 1))
+result(abort, { stopReason = 'cancelled' })
 assert(abandoned.err == 'cancelled' and stops == 0)
 chunk(left, 'late')
 done(abort)

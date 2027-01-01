@@ -32,7 +32,7 @@ function verifier.run(_, project, files, done)
 end
 llmfe.setup({
   root = function(buf) return vim.fs.dirname(api.nvim_buf_get_name(buf)) end,
-  context_bytes = 0,
+  discovery = false,
   verification = { checks = { { name = 'check', command = { 'true' } } } },
   provider = {
     request = function(req, done)

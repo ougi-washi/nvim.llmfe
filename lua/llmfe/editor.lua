@@ -117,7 +117,7 @@ end
 function Editor:receive(request_plan, revision, response, refs, checked, inspection)
   local proposals, err
   if checked then proposals = checked.hunks
-  else proposals, err = patch.build(request_plan.targets, response, self.config.max_bytes) end
+  else proposals, err = patch.build(request_plan.targets, response) end
   if not proposals then return self:error(err) end
   local evidence = { refs = refs, references = request_plan.references, report = inspection }
   if revision then
@@ -132,7 +132,7 @@ function Editor:receive(request_plan, revision, response, refs, checked, inspect
     local updated = proposals[1].variants[1]
     h.variants[#h.variants + 1] = updated
     h.variant = #h.variants
-    evidence.refinement = vim.fn.strcharpart(request_plan.instruction, 0, 512)
+    evidence.refinement = request_plan.instruction
     h.evidence[h.variant] = evidence
   elseif #proposals == 0 then
     return self:result()
@@ -234,9 +234,15 @@ end
 
 function Editor:prepare(plan)
   self.plan = plan
-  local ok, err = targets.snapshot(self.config, self.origin, plan)
-  if not ok then return self:error(err) end
-  self:collect(self.origin, plan)
+  local project = require('llmfe.project').new(plan)
+  self.cancel_io = function() project:stop() end
+  project:run(function()
+    return targets.snapshot(self.origin, plan, project)
+  end, function(ok, err)
+    self.cancel_io = nil
+    if not ok then return self:error(err) end
+    self:collect(self.origin, plan)
+  end)
 end
 
 function Editor:confirm_scope(plan)
@@ -270,26 +276,42 @@ function Editor:resolve(instruction)
   end)
 end
 
--- Opening the prompt enters another window. Hold this request in its own
--- phase so the source review survives WinLeave and InsertEnter.
-function Editor:prompt(default, submit)
-  local serial, win, buf = self.serial, api.nvim_get_current_win(), api.nvim_get_current_buf()
+function Editor:instruct(instruction, submit, default)
+  local input = require('llmfe.input')
+  local prompts, root = self.workspace.prompts, self.origin.root
+  prompts[root] = prompts[root] or {}
+  if instruction then
+    input.remember(prompts[root], instruction)
+    return submit(self, instruction)
+  end
+  -- Hold this request in its own phase so the source review survives
+  -- WinLeave and InsertEnter when the prompt opens.
+  local serial, buf = self.serial, api.nvim_get_current_buf()
   self.phase = 'prompt'
-  local cancel = require('llmfe.input').open({ default = default }, function(answer)
-    if self.serial ~= serial or self.phase ~= 'prompt' then return end
-    self.cancel_io = nil
-    local here = api.nvim_get_current_win() == win and api.nvim_get_current_buf() == buf
+  local opts = { default = default, history = prompts[root], provider = self.config.provider }
+  local function detach()
+    self.workspace:remove_draft(self)
+    self.draft, self.cancel_io = nil, nil
+  end
+  local draft = input.open(opts, function(answer)
+    if self.serial ~= serial then return end
+    detach()
+    local here = self.phase == 'prompt' and api.nvim_get_current_buf() == buf
     if here and answer and answer:find('%S') then return submit(self, answer) end
     if not self.hunks then return self:reset() end
     if not here then return self:pending(self.issue) end
     self.phase = 'review'
     self:focus_changed()
   end)
-  if self.phase == 'prompt' and self.serial == serial then self.cancel_io = cancel end
+  self.draft = draft
+  self.workspace.drafts[#self.workspace.drafts + 1] = self
+  self.cancel_io = function()
+    detach()
+    draft.cancel()
+  end
 end
 
 function Editor:revise(instruction)
-  if not instruction then return self:prompt('', Editor.revise) end
   local h = self.hunks[self.index]
   local span, stale, lines = targets.current(self.plan, h)
   if not span then return self:pending(stale) end
@@ -305,7 +327,6 @@ function Editor:revise(instruction)
     buf = span.buf,
     bind_absent = h.target.bind_absent,
   }
-  if #target.text > self.config.max_bytes then return self:display('max_bytes') end
   if not scope.is_text(target.text) or not scope.is_text(instruction) then return self:display('binary') end
   local evidence = h.evidence[h.variant]
   self.serial = self.serial + 1
@@ -340,7 +361,7 @@ function Editor:invoke(instruction, explicit)
     if self.confirm then return self:confirm_scope(self.confirm) end
     return self:display(self.issue)
   end
-  if self.phase == 'review' then return self:revise(instruction) end
+  if self.phase == 'review' then return self:instruct(instruction, Editor.revise) end
   local retry = self.retry
   self:reset()
   local origin, err = range.capture(explicit, self.ns)
@@ -374,8 +395,7 @@ function Editor:invoke(instruction, explicit)
     and previous.span.row == origin.span.row
     and previous.span.col == origin.span.col
   if editing == 'v' or editing == 'V' then vim.cmd('normal! ' .. vim.keycode('<Esc>')) end
-  if not instruction then return self:prompt(same and retry.instruction or '', Editor.submit) end
-  self:submit(instruction)
+  self:instruct(instruction, Editor.submit, same and retry.instruction or '')
 end
 
 function Editor:submit(instruction)

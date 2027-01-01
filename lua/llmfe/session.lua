@@ -144,9 +144,6 @@ function Session:open(root, policy)
       err = 'model'
     elseif opts.fast and not caps.fast then
       err = 'fast'
-    elseif caps.input_bytes ~= nil and (type(caps.input_bytes) ~= 'number'
-        or caps.input_bytes < 1 or caps.input_bytes % 1 ~= 0) then
-      err = 'capabilities'
     end
   end
   if err then
@@ -181,15 +178,10 @@ function Session:open(root, policy)
     review = reviews,
     fresh = a.fork ~= nil or not self.retains_context,
     verification = 'plugin',
-    input_bytes = caps.input_bytes,
   }
   self.policy = policy
   self.can_compact = caps.compact ~= false and type(a.compact) == 'function'
   return true
-end
-
-local function release(task)
-  if task.timer and not task.timer:is_closing() then task.timer:close() end
 end
 
 -- Stateful streams retain the turn through all lookup rounds. Stateless
@@ -202,29 +194,24 @@ function Session:drain()
   entry.run()
 end
 
-function Session:cancel(id, timeout)
-  local interrupted = false
+function Session:cancel(id)
   for i = #self.queue, 1, -1 do
     if not id or self.queue[i].id == id then table.remove(self.queue, i) end
   end
-  for key, task in pairs(self.tasks) do
+  for key in pairs(self.tasks) do
     if not id or key == id then
       self.tasks[key] = nil
-      release(task)
-      interrupted = true
       call(self.adapter.cancel, key)
     end
   end
   if not id or self.owner == id then self.owner = nil end
-  if timeout and interrupted and not next(self.tasks) then self:disconnect() end
+  if not id and self.compacting then self:disconnect() end
   self:drain()
 end
 
 function Session:disconnect()
-  if self.compacting then
-    release(self.compacting)
-    self.compacting = nil
-  end
+  if self.compacting and self.compacting.view then self.compacting.view:stop() end
+  self.compacting = nil
   if self.adapter then
     self.group.adapters[self.adapter] = nil
     call(self.adapter.stop)
@@ -265,7 +252,6 @@ function Session:request(root, request, cb, authorize)
   local function done(reason, result, id)
     if self.tasks[key] ~= task then return end
     self.tasks[key] = nil
-    release(task)
     if not reason and not request.detached and not self.ephemeral and self == self.group.primary
         and not self:project(root):set_id(id, request.policy) then
       self.warning = 'state'
@@ -273,11 +259,6 @@ function Session:request(root, request, cb, authorize)
     cb(reason, result, id)
     self:drain()
   end
-  task.timer = vim.defer_fn(function()
-    if self.tasks[key] ~= task then return end
-    self:cancel(key, true)
-    cb('timeout')
-  end, self.config.timeout)
   local function dispatch(issue)
     if self.tasks[key] ~= task then return end
     if issue then return done(issue) end
@@ -291,11 +272,12 @@ function Session:request(root, request, cb, authorize)
 end
 
 -- Never race the next edit against the provider's history rewrite.
-function Session:finish(root, decisions, policy)
+function Session:finish(root, decisions, policy, exclude)
   if #decisions == 0 then return end
   if not self:project(root):save() then self.warning = 'state' end
   if
-    self.config.memory.compact ~= 'after_review'
+    self.group.suspended
+    or self.config.memory.compact ~= 'after_review'
     or not self.adapter
     or not self.can_compact
     or self.root ~= root
@@ -312,26 +294,50 @@ function Session:finish(root, decisions, policy)
     table.insert(self.queue, {
       root = root,
       run = function()
-        self:finish(root, decisions, policy)
+        self:finish(root, decisions, policy, exclude)
         self:drain()
       end,
     })
     return
   end
-  local task = {}
+  local view = require('llmfe.project').new({ root = root, targets = {}, exclude = exclude or self.config.exclude })
+  local task = { view = view }
   self.compacting = task
   local function done(reason)
     if self.compacting ~= task then return end
     self.compacting = nil
-    release(task)
     if reason then self.warning = 'compact' end
-    if reason == 'timeout' then self:disconnect() end
     self:drain()
   end
-  task.timer = vim.defer_fn(function() done('timeout') end, self.config.timeout)
-  local ok, reason =
-    call(self.adapter.compact, vim.json.encode(memory.recent(decisions)), vim.schedule_wrap(done))
-  if not ok then done(reason) end
+  -- Review and the single-stream queue can outlive the permissions that
+  -- admitted these paths. Reauthorize the actual inputs at dispatch.
+  view:run(function()
+    local paths, seen = {}, {}
+    local function include(name, new)
+      if not name or name == '' or seen[name] then return end
+      seen[name] = true
+      local path = vim.fs.joinpath(root, name)
+      paths[#paths + 1] = { relative = name, path = path,
+        kind = new and not vim.uv.fs_lstat(path) and 'new' or 'file' }
+      view:checkpoint()
+    end
+    for _, decision in ipairs(decisions) do
+      include(decision.path, decision.new_file)
+      local refs = decision.references
+      if refs and not seen[refs] then
+        seen[refs] = true
+        for _, ref in ipairs(refs) do include(ref.path) end
+      end
+    end
+    return view:authorize(paths, false)
+  end, function(allowed, err)
+    view:stop()
+    task.view = nil
+    if self.compacting ~= task then return end
+    if not allowed then return done(err) end
+    local ok, reason = call(self.adapter.compact, vim.json.encode(memory.pack(decisions)), vim.schedule_wrap(done))
+    if not ok then done(reason) end
+  end)
 end
 
 return M

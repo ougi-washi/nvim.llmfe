@@ -177,8 +177,8 @@ local function clearing(instruction)
   return instructed(first, deletions) and instructed(first, whole)
 end
 
-function M.policy(before, after, instruction)
-  if project.sensitive(before) or project.sensitive(after) then return 'excluded' end
+function M.policy(before, after, instruction, work)
+  if project.sensitive(before, work) or project.sensitive(after, work) then return 'excluded' end
   if before:find('%S') and not after:find('%S') and not clearing(instruction or '') then return 'deletion' end
 end
 local formatting = {
@@ -207,8 +207,8 @@ end
 
 -- Validate all editable regions together. Never hand partial selections to
 -- parsers as if they were standalone files, including on a refinement.
-function M.check(plan, proposal, config)
-  local hunks, problem, replacements = patch.build(plan.targets, proposal, config.max_bytes)
+function M.check(plan, proposal, config, work)
+  local hunks, problem, replacements = patch.build(plan.targets, proposal, work)
   if not hunks then return denied(problem) end
   local report = { hunks = hunks, replacements = replacements, files = {}, stale = false }
   local instruction = plan.instruction or ''
@@ -223,6 +223,7 @@ function M.check(plan, proposal, config)
       if not group then
         local source, err = targets.source(plan, t)
         if not source then return denied(err, t.relative) end
+        if work then work:checkpoint() end
         group = { source = source, target = t, edits = {}, ids = {} }
         groups[t.path], ordered[#ordered + 1] = group, group
       end
@@ -242,13 +243,14 @@ function M.check(plan, proposal, config)
     elseif not after then
       return denied(err, t.relative)
     elseif source.text ~= after then
-      local blocked = M.policy(source.text, after, instruction)
+      local blocked = M.policy(source.text, after, instruction, work)
       if blocked then
         return denied(blocked, t.relative, 1, blocked == 'deletion' and 'unexpected removal of all file contents' or nil)
       end
       local file = M.file(t, source, after)
       file.ids = group.ids
       report.files[#report.files + 1] = file
+      if work then work:checkpoint() end
     end
   end
   M.relate(hunks, plan.evidence)
@@ -256,7 +258,7 @@ function M.check(plan, proposal, config)
   if err then return nil, err, report.diagnostics end
   -- An adapter can yield or change another buffer while inspecting the
   -- candidate. Never transfer its verdict to an unexamined revision.
-  if config.semantic and not report.stale then
+  if (work or config.semantic) and not report.stale then
     for _, group in ipairs(ordered) do
       local latest, reason = targets.source(plan, group.target, group.source)
       if not latest then return denied(reason, group.target.relative) end

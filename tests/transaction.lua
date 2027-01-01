@@ -5,7 +5,7 @@ local transaction = require('llmfe.transaction')
 local validation = require('llmfe.validation')
 local root = vim.fn.tempname()
 vim.fn.mkdir(root, 'p')
-local config = { max_bytes = 65536 }
+local config = {}
 
 local function start(files, ft)
   local plan = { root = root, instruction = 'rename', targets = {} }
@@ -19,7 +19,7 @@ local function start(files, ft)
   end
   vim.cmd('hide edit ' .. plan.targets[1].path)
   if ft then vim.bo.filetype = ft end
-  assert(targets.snapshot(config, { buf = api.nvim_get_current_buf() }, plan))
+  assert(targets.snapshot({ buf = api.nvim_get_current_buf() }, plan))
   local report = assert(validation.check(plan, { edits = edits }, config))
   plan.validation = report
   local edit = { config = config, plan = plan, hunks = report.hunks, index = 1, decisions = {}, applied = 0 }

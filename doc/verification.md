@@ -35,7 +35,7 @@ require("llmfe").setup({
 | `paths` · `symbols` | Any matching changed or referenced path, or matching symbol · empty or omitted filters → all changes |
 | `depends_on` | Named prerequisites must pass, even outside their own path filters · fresh filesystem per invocation |
 | `required` | Default `true` · unresolved required failure blocks preview |
-| `timeout` | Per-check override · 1–600000 ms · investigation deadline still applies |
+| `timeout` | Per-check override · 1–600000 ms |
 | `toolchain` | Extra required executable names in `/usr/bin` · included in cache identity |
 | `cache` | Default `true` · successful runs only · snapshot + command + cases + mode + timeout + tools + prerequisite chain |
 
