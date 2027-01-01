@@ -143,6 +143,12 @@ def messages_api(index, payload, answer):
     return "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events)
 
 
+def tool_names(tools):
+    for tool in tools:
+        yield tool.get("name")
+        yield from tool_names(tool.get("tools", ()))
+
+
 class FakeAPI(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -157,6 +163,11 @@ class FakeAPI(BaseHTTPRequestHandler):
         raw = self.rfile.read(int(self.headers["Content-Length"]))
         payload = json.loads(raw)
         tools = payload.get("tools", [])
+        if self.server.route == "/v1/responses":
+            for item in payload.get("input", []):
+                if item.get("type") == "additional_tools":
+                    agents = {"collaboration", "spawn_agent", "list_agent_models"}
+                    tools.extend(agents.intersection(tool_names(item["tools"])))
         if self.server.route == "/v1/messages":
             tools = [
                 t for t in tools if t.get("name") not in ("StructuredOutput", "DeferredToolPlaceholder")
@@ -266,7 +277,8 @@ def test(name):
         if name == "codex":
             server.route = "/v1/responses"
             Path(root, "config.toml").write_text(
-                'model_provider = "fixture"\n[model_providers.fixture]\n'
+                'model_provider = "fixture"\n[agents]\nenabled = true\n[features]\nmulti_agent_v2 = true\n'
+                '[model_providers.fixture]\n'
                 f'name = "fixture"\nbase_url = "{url}"\nenv_key = "FIXTURE_API_KEY"\n'
                 'wire_api = "responses"\nsupports_websockets = false\n'
             )
@@ -384,7 +396,8 @@ def test(name):
         assert not any(tools for tools, _ in server.calls), server.calls
         assert server.calls[turns + (2 if name == "opencode" else 0)][1], server.calls
         switching = ", A/B/A on one process" if name != "claude" else ""
-        print(f"ok - {name} native, {turns} turns + compact{switching}, restart/resume, missing ID, 0 tools")
+        isolation = "no delegation" if name == "codex" else "0 tools"
+        print(f"ok - {name} native, {turns} turns + compact{switching}, restart/resume, missing ID, {isolation}")
 
 
 if __name__ == "__main__":

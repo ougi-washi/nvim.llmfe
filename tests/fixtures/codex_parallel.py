@@ -46,6 +46,8 @@ def complete(thread, status="completed"):
 
 features = {sys.argv[i + 1]: False for i, arg in enumerate(sys.argv) if arg == "--disable"}
 assert "shell_tool" in features and "hooks" in features
+assert "multi_agent" not in features and "multi_agent_v2" in features
+assert "agents.enabled=false" in {sys.argv[i + 1] for i, arg in enumerate(sys.argv) if arg == "-c"}
 initialized = False
 threads, active, ids = {}, {}, set()
 for line in sys.stdin:
@@ -66,8 +68,9 @@ for line in sys.stdin:
         reply()
     elif method == "config/read":
         assert initialized
-        reply(config=dict(features=features, sandbox_mode="read-only", approval_policy="never",
-                          web_search="disabled", project_doc_max_bytes=0, mcp_servers={"denied": {}}))
+        reply(config=dict(features=features, agents={"enabled": False}, sandbox_mode="read-only",
+                          approval_policy="never", web_search="disabled", project_doc_max_bytes=0,
+                          mcp_servers={"denied": {}}))
     elif method == "model/list":
         reply(data=[dict(id="example", model="example", serviceTiers=[dict(id="priority")],
                          supportedReasoningEfforts=[dict(reasoningEffort="low")])])

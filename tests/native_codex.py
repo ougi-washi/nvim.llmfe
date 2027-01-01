@@ -182,6 +182,7 @@ def test(code_mode=False):
             'model_provider = "fixture"\nmodel = "gpt-6.3-astra"\n'
             'model_reasoning_effort = "low"\nsandbox_mode = "workspace-write"\n'
             'approval_policy = "on-request"\n'
+            '[agents]\nenabled = true\n'
             f'[features]\ncode_mode = {json.dumps(code_mode)}\ncode_mode_only = {json.dumps(code_mode)}\n'
             f'[projects."{root}"]\ntrust_level = "trusted"\n'
             '[model_providers.fixture]\nname = "fixture"\n'

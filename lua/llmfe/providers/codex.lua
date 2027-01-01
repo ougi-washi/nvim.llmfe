@@ -10,7 +10,6 @@ local disabled = {
   'plugins',
   'apps',
   'code_mode',
-  'multi_agent',
   'multi_agent_v2',
   'skill_mcp_dependency_install',
   'memories',
@@ -26,6 +25,8 @@ local function command(config)
     'approval_policy="never"',
     '-c',
     'web_search="disabled"',
+    '-c',
+    'agents.enabled=false',
     '-c',
     'project_doc_max_bytes=0',
     '-c',
@@ -43,6 +44,8 @@ local function overrides(cfg)
     or cfg.approval_policy ~= 'never'
     or cfg.web_search ~= 'disabled'
     or cfg.project_doc_max_bytes ~= 0
+    or type(cfg.agents) ~= 'table'
+    or cfg.agents.enabled ~= false
     or type(cfg.features) ~= 'table'
   then
     return

@@ -32,6 +32,11 @@ local function run(client, prompt, session_id)
   end, function(err, result) outcome = { err = err, result = result } end)
   assert(vim.wait(15000, function() return outcome end))
   assert(not outcome.err, outcome.err)
+  for _, event in ipairs(events) do
+    if event.kind == 'warning' then
+      assert(not event.detail:find('[features].multi_agent', 1, true), event.detail)
+    end
+  end
   assert(outcome.result.text == 'Ready' and message == 'Ready', vim.inspect(outcome))
   return outcome.result.session_id, events
 end

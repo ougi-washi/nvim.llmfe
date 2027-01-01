@@ -99,6 +99,7 @@ and detaches the session. Provider retention settings apply separately.
 | Symptom | Action |
 |---|---|
 | No shortcut | Check `:verbose nmap <leader>a` and `:verbose xmap <leader>a`. Use `:LLMFE` or set a different `key`. |
+| Codex warns about `multi_agent` | Remove `multi_agent` from `[features]` in `~/.codex/config.toml`. Use `enabled = true` under `[agents]` to keep subagents enabled. |
 | Codex execution host or server unavailable | Check `:echo exepath('codex')`. Standalone installs need matching `codex-code-mode-host` and `codex-exec-server` next to the resolved executable. |
 | Bubblewrap or workspace error | Check Linux user namespaces and `/usr/bin/bwrap`. Choose a project directory below home or in a separate workspace. Avoid system paths, home itself and `/tmp` itself. |
 | `! model`, `! effort` or `! fast` | Remove the override or select a supported provider setting. |

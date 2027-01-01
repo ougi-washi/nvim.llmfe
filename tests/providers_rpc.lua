@@ -126,6 +126,9 @@ c:stop()
 check_error('codex', { model = 'unknown' }, 'model')
 check_error('codex', { effort = 'unknown' }, 'effort')
 check_error('codex', { arg = 'unsafe' }, 'isolation')
+for _, mode in ipairs({ 'agents-enabled', 'agents-missing', 'agents-v2' }) do
+  check_error('codex', { arg = mode }, 'isolation')
+end
 check_error('codex', { fast = true }, 'fast')
 check_error('codex', { fast = true, arg = 'mismatch' }, 'fast')
 check_error('codex', { fast = true, arg = 'conflicting' }, 'fast')

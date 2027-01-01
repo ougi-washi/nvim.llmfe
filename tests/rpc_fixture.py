@@ -24,6 +24,8 @@ elif mode == "opencode":
 elif mode == "codex":
     features = {sys.argv[i + 1]: False for i, arg in enumerate(sys.argv) if arg == "--disable"}
     assert "hooks" in features and "shell_tool" in features and "plugins" in features
+    assert "multi_agent" not in features and "multi_agent_v2" in features
+    assert "agents.enabled=false" in {sys.argv[i + 1] for i, arg in enumerate(sys.argv) if arg == "-c"}
     initialized = False
     tid = "codex-test"
     sequence = 0
@@ -57,9 +59,12 @@ elif mode == "codex":
             initialized = True
         elif method == "config/read":
             assert initialized
+            if scenario == "agents-v2":
+                features["multi_agent_v2"] = True
             reply(
                 config={
                     "features": features,
+                    "agents": {} if scenario == "agents-missing" else {"enabled": scenario == "agents-enabled"},
                     "sandbox_mode": "read-only",
                     "approval_policy": "never",
                     "web_search": "disabled",
