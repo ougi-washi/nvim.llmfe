@@ -1,0 +1,181 @@
+*llmfe.txt*    Review AI edits in Neovim                              *llmfe*
+
+  |llmfe-keys|     Prompt, output and review
+  |llmfe-scope|    Files, selections and references
+  |llmfe-retry|    Failures, conflicts and rollback
+  |llmfe-report|   Check results
+  |llmfe-commands| Commands and Lua access
+  |llmfe-setup|    Provider and key settings
+
+==============================================================================
+Keys                                                             *llmfe-keys*
+
+Use <Leader>a in Normal or Visual mode. The default is \a.
+Examples use ,a for a comma leader.
+
+  Cursor on                ,a opens
+  Source                   New prompt for this file or selection
+  Running line             Live Output for that request
+  Diff while running       Live Output for that request
+  ◆ waiting change         Inline diff at the proposed edit
+  Focused edit             Refinement prompt once the request finishes
+  Native error             Output with the original prompt and error
+
+Prompt ~
+  Enter                    Send
+  Ctrl-J or Shift-Enter    Insert a newline
+  Ctrl-V                   Paste from the clipboard
+  Ctrl-R {register}        Paste a Neovim register
+  Up / Down                Recall older / newer prompts and drafts
+  Esc                      Keep a draft without sending
+
+Start with Up in an empty prompt. Codex lets you browse from either end of
+an unchanged entry. OpenCode uses Up at the start and Down at the end.
+Inside edited text, arrows move by screen row.
+
+Switch buffers to leave a prompt open. Return to resume typing. Project
+history survives restarts with memory.persist enabled. Recall restores text
+only, so select the intended code before sending it again.
+
+Review ~
+  Enter                    Keep this version and advance
+  Backspace                Undo or decline this edit and advance
+  Alt-Up / Alt-Down        Previous / next edit, including decided edits
+  Alt-Left / Alt-Right     Changes / Output and evidence
+  Tab                      Preview another version of this edit
+  PageUp / PageDown        Scroll a long diff
+  Esc                      Pause review and restore normal keys
+
+  ● pending    ✓ kept    ✗ declined    + extra scope    ! conflict or error
+
+The hint above the diff belongs to the selected version. A ? means evidence
+or verification is missing. ✓ verified means a matching local check passed.
+
+Open |:LLMFEChanges| to revisit a decision in this Neovim session. Jump to
+the edit, then press Backspace to undo a ✓ or Enter to keep a ✗.
+
+Changes and Output ~
+  j / k or arrows          Move through rows
+  /                        Search
+  Tab                      Switch between Changes and Output
+  Enter in Changes         Jump to the diff, or confirm a Disk operation
+  Enter in Output          Follow the footer action (review, scope or retry)
+  g or G in Output         Follow the latest activity again
+  Esc or q                 Return to the source
+
+For parallel work, start another request on a different line. Use ,a on the
+running line to follow one request or |:LLMFEHistory| for the whole project.
+The time beside an action is elapsed time. Scroll up to pause following.
+If progress covers a waiting change, |:LLMFE| jumps to the oldest review.
+
+==============================================================================
+Files and selections                                            *llmfe-scope*
+
+Use v for characters or V for lines. Block selections are unsupported.
+Put root-relative paths on the first line. Quote names containing spaces.
+>
+    Simplify this function
+    #src/types.h Match the declared return type
+    @src/**/*.lua !src/vendor/** Rename the helper and its callers
+    @"src/my file.lua" Remove dead code
+    + tests/cache.lua Add a regression test for an empty key
+<
+  @pattern    Target files matching a path or glob
+  !pattern    Exclude matches from this request
+  #path       Read-only reference, requires discovery
+  + path      Create a file in a new buffer
+
+Native Codex and OpenCode can change other files. A + in review marks edits
+outside your focus. A #path reference stays read-only.
+
+Isolated providers require an existing parent directory for a new file.
+They ask for confirmation on inferred file filters and extra editable ranges.
+At ? scope, Enter approves one range, Backspace stops and Esc pauses.
+Review the proposed text separately.
+
+==============================================================================
+Recovery                                                        *llmfe-retry*
+
+Native error        Press ,a on the error. At ↵ retry, Enter restores the
+                    prompt. Press Enter again to send. Esc keeps the error.
+Partial failure     Use Alt-Right for the error. Review any visible edits.
+Isolated error      Press ,a to reopen the prompt or :LLMFE! to dismiss.
+Failed refinement   The previous decision stays intact. Use ,a on the failed
+                    version to inspect and retry that refinement.
+Conflict (!)        Your typing stays visible. Backspace keeps your text.
+                    Enter asks before replacing overlapping text.
+Stale selection     Reselect the current text and start a new request.
+Review incomplete   Check |:LLMFEReport| and Alt-Right. Keep or undo edits.
+No changes (∅)      Read the response in |:LLMFEHistory|.
+
+Native text edits appear in modified buffers. Review pending edits before
+:w saves the entire buffer. Use :w ++p to create missing parent directories.
+In Changes, a Disk row represents a rename, deletion, mode or binary change.
+Enter asks for confirmation. Backspace declines the operation.
+
+If ,a does nothing, check |mapleader| and :verbose nmap <leader>a. Use
+|:LLMFE| if a mapping is taken. Lowercase g on a running line opens Output
+after 'timeoutlen' to allow gg and gd. Existing g mappings take priority.
+With 'notimeout', use ,a.
+
+==============================================================================
+Check results                                                  *llmfe-report*
+
+Run |:LLMFEReport| for timings, review findings and check results.
+
+  complete      Checks passed with no recorded gaps or assumptions
+  partial       Task ended with some edits or only a subset was kept
+  unverified    Check skipped, missing coverage or unresolved assumption
+  invalid       Proposal failed validation, e.g. syntax or scope
+  blocked       Request failed or a required check or review was unavailable
+
+Verification commands are off by default. See doc/verification.md.
+
+==============================================================================
+Commands                                                     *llmfe-commands*
+
+:LLMFE                                                             *:LLMFE*
+    Jump to the oldest waiting review or invoke LLMFE at the cursor.
+:[range]LLMFE {request}
+    Send a request directly. Try :10,24LLMFE Remove duplicate checks
+:LLMFE!                                                           *:LLMFE!*
+    Cancel the current request or dismiss its error. Native edits remain
+    available. Unconfirmed disk operations from a cancelled run are dropped.
+:LLMFE! all
+    Cancel all requests and queued work.
+:LLMFEChanges                                               *:LLMFEChanges*
+    Reopen pending, kept and declined changes for this project.
+:LLMFEHistory                                               *:LLMFEHistory*
+    Show project requests, public replies and live activity.
+:LLMFEContext                                               *:LLMFEContext*
+    List referenced paths, ranges and retrieval reasons.
+:LLMFEReport                                                 *:LLMFEReport*
+    Inspect findings, diagnostics, coverage gaps and verification results.
+:LLMFERollback                                             *:LLMFERollback*
+    Restore the latest matching edit group in memory. Changed or locked
+    sources can block rollback. Disk operations and external actions remain.
+:LLMFEForget                                                 *:LLMFEForget*
+    Stop this project's work, clear local history, reviews, rollback and
+    caches, and detach its provider session. Provider records are separate.
+
+Lua inspection ~
+>
+    :lua =require("llmfe").status()
+    :lua =require("llmfe").context()
+    :lua =require("llmfe").report()
+<
+==============================================================================
+Setup                                                           *llmfe-setup*
+
+Codex is the default. This uses OpenCode and <Leader>e.
+>lua
+    require("llmfe").setup({ provider = "opencode", key = "<leader>e" })
+<
+Native mode needs Linux user namespaces and /usr/bin/bwrap.
+Use discovery = false to turn off provider tools and automatic lookups.
+>lua
+    require("llmfe").setup({ discovery = false })
+<
+See doc/configuration.md and doc/verification.md in the plugin directory.
+
+ vim:tw=78:ts=8:sw=4:et:ft=help:norl:

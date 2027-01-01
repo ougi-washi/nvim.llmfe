@@ -1,0 +1,96 @@
+# Configuration
+
+Pass overrides to `setup` or lazy.nvim's `opts`. Unknown keys raise an error.
+
+```lua
+require("llmfe").setup({
+  provider = "opencode",
+  key = "<leader>e",
+  memory = { conventions = { "Run tests with make test" } },
+})
+```
+
+## Providers
+
+| `provider` | Requirements | Mode |
+|---|---|---|
+| `"codex"` (default) | Configured `codex app-server` | Native |
+| `"opencode"` | OpenCode 2.x with `opencode serve` | Native |
+| `"claude"` | Claude Code CLI | Isolated |
+| `"pi"` | Pi CLI with RPC | Isolated |
+| `"acp"` | Gemini CLI with `gemini --acp` and deny-all policy | Isolated |
+| `"local"` | Running loopback server with `/models`, `/chat/completions` and JSON schema support | Isolated |
+
+| Option | Usage |
+|---|---|
+| `key` | Default `"<leader>a"`. Set `false` for commands only. Existing mappings take priority. |
+| `model` | Omit to inherit. Use `"provider/model"` to disambiguate OpenCode models. |
+| `effort` | Omit to inherit. Use a supported model level or OpenCode variant ID. Unavailable for Gemini ACP. |
+| `fast` | Codex only. Omit to inherit, `true` for Fast, `false` for Standard. |
+| `command` | Override the full command, including arguments, e.g. `{ "/opt/bin/codex", "app-server" }`. |
+| `url` | Local server base URL. Default `"http://127.0.0.1:8012/v1"`. |
+| `providers` | Register [Lua adapters](adapters.md) by name. Overriding a built-in selects isolated mode. |
+
+## Choose the edit scope
+
+| | Native | Isolated |
+|---|---|---|
+| Select | Codex or OpenCode with `discovery = true` (default) | Other providers or `discovery = false` |
+| Files | Agent can edit across the project. `+` marks extra changes. | Extra ranges need approval. Enter at `? scope` allows one range. |
+| Tools | Provider permissions, questions, skills, MCP and subagents | Provider tools disabled. LLMFE handles lookups when discovery is on. |
+| Text | Appears in unsaved buffers as files change | Preview first. Enter applies the change. |
+| Cancel | Keeps visible edits for review | Drops undecided proposals |
+
+Set `discovery = false` to disable automatic lookups and `#path` references.
+Use `@path` to specify targets or `+ path` for a new file. See `:help llmfe-scope`.
+
+### Project files
+
+- `root` accepts a directory or `function(bufnr)` returning one. Automatic order is nearest `.git` or `.p4config`, attached LSP workspace, containing working directory, then file directory.
+- `exclude` replaces `{ "**/vendor/**", "**/generated/**", "**/.env*" }`. Add `!pattern` in a prompt for one request.
+- Explicit paths can include ignored files. Exclusions, symlinks and credential checks still apply. Add sensitive paths to `exclude`. Embedded secret detection is best effort.
+
+Native mode needs Linux user namespaces and `/usr/bin/bwrap`. Each request
+gets a private copy at the original project path, including uncommitted files
+and unsaved buffers. Git projects get a private baseline when Git is installed.
+The real index, history, hooks and remotes stay outside the copy.
+
+**Check permissions before approving tools.** Network and MCP actions can
+affect external systems. Rollback restores buffer text only. Review renames,
+deletions, permission changes and binaries separately under **Disk**.
+
+## Review and checks
+
+Native tasks get a fresh read-only reviewer alongside local checks. Confirmed
+defects go back to the agent. A failed request with no edits skips review.
+Use `:LLMFEReport` for findings and gaps, or Alt-Right for evidence.
+
+| Option | Usage |
+|---|---|
+| `review.independent` | Isolated only. `"auto"` adds independent review for higher risk. `"always"` requests it when available. `"required"` blocks preview if unavailable. `false` skips it. Pi and Claude lack a fresh reviewer. |
+| `semantic` | Trusted `function(files, phase, evidence)` returning diagnostics with `path`, `line` and `message`. Phases are `baseline`, `proposal` and `final`. |
+| `verification` | Default `false`. Configure [sandboxed checks](verification.md) to run trusted commands and map results to edits. |
+
+## History and privacy
+
+| Option | Default | Usage |
+|---|---|---|
+| `memory.persist` | `true` | Save project prompts, drafts, output, decisions and session IDs under `stdpath("state")/llmfe/`. Set `false` for memory only. |
+| `memory.compact` | `"after_review"` | Compact supported isolated sessions after acceptance. Set `false` to skip. Native providers manage their own context. |
+| `memory.instructions` | `{}` | Extra instructions as a string or list of strings |
+| `memory.conventions` | `{}` | Project conventions as a string or list of strings |
+
+History can contain source code. `:LLMFEForget` clears local project records
+and detaches the session. Provider retention settings apply separately.
+
+## Troubleshooting
+
+| Symptom | Action |
+|---|---|
+| No shortcut | Check `:verbose nmap <leader>a` and `:verbose xmap <leader>a`. Use `:LLMFE` or set a different `key`. |
+| Codex execution host or server unavailable | Check `:echo exepath('codex')`. Standalone installs need matching `codex-code-mode-host` and `codex-exec-server` next to the resolved executable. |
+| Bubblewrap or workspace error | Check Linux user namespaces and `/usr/bin/bwrap`. Choose a project directory below home or in a separate workspace. Avoid system paths, home itself and `/tmp` itself. |
+| `! model`, `! effort` or `! fast` | Remove the override or select a supported provider setting. |
+| Failed request, stale text or conflict | See `:help llmfe-retry` for recovery and rollback. |
+
+[Quick start](../README.md) · [Neovim help](llmfe.txt) · [Development](development.md)
