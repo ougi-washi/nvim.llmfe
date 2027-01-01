@@ -14,7 +14,7 @@ local function install(workspace, buf)
   local function go()
     if fn.state('m') ~= '' or vim.v.count > 0 or fn.reg_executing() ~= '' then return 'g' end
     local panel = workspace.panel
-    if panel then return panel.buf == buf and panel.kind == 'history' and 'G' or 'g' end
+    if panel then return panel.buf == buf and panel.kind == 'history' and 'G$' or 'g' end
     local request = workspace:running_at_cursor()
     if not request then return 'g' end
     local serial, win = request.serial, api.nvim_get_current_win()

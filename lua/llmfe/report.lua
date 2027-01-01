@@ -79,8 +79,8 @@ function M.verified(report, result)
   for i, item in ipairs(report.requirements) do
     item.checks = {}
     for _, check in ipairs(result.checks or {}) do
-      if item.origin == 'model' and #item.locations > 0 and check.status == 'passed'
-          and vim.tbl_contains(check.coverage or {}, i) then
+      if (item.origin == 'model' or item.origin == 'native') and #item.locations > 0
+          and check.status == 'passed' and vim.tbl_contains(check.coverage or {}, i) then
         -- The runner is evidence that a command ran. Only an explicit test
         -- association can establish that a particular behavior was exercised.
         item.checks[#item.checks + 1] = check.name
@@ -128,16 +128,21 @@ end
 function M.lines(r)
   if not r or not r.metrics then return { '∅' } end
   local m, v = r.metrics, r.verification
-  local rows = {
-    ('%s  ·  %s  ·  %s'):format(r.status, r.stage, r.error or v.status),
-    ('↻ %d  ·  %d queries  ·  %d cached  ·  %d B'):format(
-      m.corrections, m.queries, m.cache_hits, m.retrieved_bytes),
-    ('read %.0f ms  ·  model %.0f ms  ·  checks %.0f ms'):format(
-      m.retrieval_ms, m.model_ms, m.verification_ms),
-  }
+  local rows = { ('%s  ·  %s  ·  %s'):format(r.status, r.stage, r.error or v.status) }
   local latest = r.final or r.validation or {}
-  rows[#rows + 1] = ('syntax %s  ·  semantic %s  ·  self %s  ·  independent %s'):format(
-    latest.syntax or 'skipped', latest.semantic or 'skipped', r.reviews.self, r.reviews.independent)
+  if m.preparation_ms then
+    rows[2] = ('workspace %.0f ms  ·  prompt %d B'):format(m.preparation_ms, m.prompt_bytes)
+    if m.first_edit_ms then rows[2] = rows[2] .. ('  ·  first edit %.0f ms'):format(m.first_edit_ms) end
+    rows[3] = ('↻ %d  ·  model %.0f ms  ·  checks %.0f ms'):format(m.corrections, m.model_ms, m.verification_ms)
+  else
+    rows[2] = ('↻ %d  ·  %d queries  ·  %d cached  ·  %d B'):format(
+      m.corrections, m.queries, m.cache_hits, m.retrieved_bytes)
+    rows[3] = ('read %.0f ms  ·  model %.0f ms  ·  checks %.0f ms'):format(
+      m.retrieval_ms, m.model_ms, m.verification_ms)
+  end
+  local self_review = m.preparation_ms and '' or '  ·  self ' .. r.reviews.self
+  rows[4] = ('syntax %s  ·  semantic %s%s  ·  independent %s'):format(
+    latest.syntax or 'skipped', latest.semantic or 'skipped', self_review, r.reviews.independent)
   for _, check in ipairs(v.checks or {}) do
     rows[#rows + 1] = check.name .. '  ' .. check.status .. (check.reason and '  ' .. check.reason or '')
   end

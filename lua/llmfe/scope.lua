@@ -210,7 +210,7 @@ end
 
 -- rg cannot list a name that only exists in Neovim. Check the same ignore
 -- files for those names, using git check-ignore for a real Git worktree.
-local function ignored(root, name, rules, git, hidden)
+local function ignored(root, name, rules, git, hidden, policies)
   if not hidden and ('/' .. name):find('/%.') then return true end
   local dir, blocked = root, false
   while true do
@@ -221,8 +221,9 @@ local function ignored(root, name, rules, git, hidden)
       for _, file in ipairs(sources) do
         local path = vim.fs.joinpath(dir, file)
         local exists = uv.fs_lstat(path)
-        if exists or vim.fn.bufloaded(path) == 1 then
-          local data = M.read(path, not exists)
+        local data = policies and policies[path]
+        if data ~= nil or exists or vim.fn.bufloaded(path) == 1 then
+          if data == nil then data = M.read(path, not exists) end
           if not data then
             rules[dir] = false
             return true
@@ -404,7 +405,8 @@ function M.resolve(config, origin, instruction, cb)
     end
     local target = { path = path, relative = relative(plan.root, path) or '', kind = spec.kind }
     if path ~= '' then
-      local ok, reason = M.allowed(plan.root, path, plan.exclude, spec.kind == 'new')
+      local allowed = require('llmfe.native').enabled(config) and require('llmfe.native_files').permitted or M.allowed
+      local ok, reason = allowed(plan.root, path, plan.exclude, spec.kind == 'new')
       if
         reason == 'missing'
         and spec.kind ~= 'new'
@@ -412,7 +414,7 @@ function M.resolve(config, origin, instruction, cb)
         and api.nvim_buf_get_name(origin.buf) == path
         and vim.bo[origin.buf].buftype == ''
       then
-        ok, reason = M.allowed(plan.root, path, plan.exclude, true)
+        ok, reason = allowed(plan.root, path, plan.exclude, true)
         target.bind_absent = true
         target.buf = origin.buf
       end

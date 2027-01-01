@@ -5,22 +5,7 @@ local M = {}
 local ns = api.nvim_create_namespace('llmfe.inspector')
 
 -- Clip only the one-line preview. Enter always opens the complete diff.
-local function clip(s, cells)
-  if cells < 1 then return '' end
-  if fn.strdisplaywidth(s) <= cells then return s end
-  local room = cells - fn.strdisplaywidth('…')
-  if room < 0 then return '' end
-  local start, finish = 0, cells
-  while start < finish do
-    local mid = math.ceil((start + finish) / 2)
-    if fn.strdisplaywidth(fn.strcharpart(s, 0, mid, true)) <= room then
-      start = mid
-    else
-      finish = mid - 1
-    end
-  end
-  return fn.strcharpart(s, 0, start, true) .. '…'
-end
+local clip = text.fit
 
 local function preview(lines, cells)
   if not lines[1] then return '' end
@@ -37,44 +22,83 @@ local function owner_for(panel)
   if owner and owner.serial == panel.serial then return owner end
 end
 
+local function disk_row(entry, first, width)
+  local glyph, color = text.decision(entry.decision)
+  local prefix = ' ' .. glyph .. '  '
+  local op = entry.op
+  local lead = first and 'Disk  │  ' or ''
+  if entry.error then lead = lead .. '! ' .. entry.error .. '  ' end
+  if entry.running or entry.waiting then lead = lead .. '… ' end
+  local detail = require('llmfe.native.disk').label(op)
+  local room = width - fn.strdisplaywidth(prefix .. lead .. op.kind .. '  ')
+  if op.to and room >= 7 then
+    local left = math.min(fn.strdisplaywidth(op.path), math.max(math.floor((room - 3) / 2),
+      room - 3 - fn.strdisplaywidth(op.to)))
+    detail = op.kind .. '  ' .. text.trailing(op.path, left) .. ' → ' .. text.trailing(op.to, room - left - 3)
+  end
+  local line = prefix .. clip(fn.strtrans(lead .. detail), width - fn.strdisplaywidth(prefix))
+  return line, { { color, 1, #glyph + 1 }, { 'DiagnosticWarn', #prefix, #line } }
+end
+
+local function text_row(row, width)
+  local h = row.hunk
+  local glyph, hl = text.decision(h.decision)
+  local prefix = ' ' .. glyph .. ' ' .. (h.conflict and '! ' or '') .. (h.extra and '+ ' or '')
+  local address = fn.strtrans(row.path) .. ':' .. row.line
+  local space = width - fn.strdisplaywidth(prefix)
+  local line = prefix .. text.trailing(address, space - math.min(14, math.floor(space / 3)))
+  local room = width - fn.strdisplaywidth(line) - 2
+  local ranges = { { hl, 1, #glyph + 1 }, { 'Directory', #glyph + 2, #line } }
+  local function add(s, color)
+    local pos = #line
+    line = line .. s
+    ranges[#ranges + 1] = { color, pos, #line }
+  end
+  local ev = h.evidence and h.evidence[h.variant]
+  if h.conflict then ranges[#ranges + 1] = { 'DiagnosticWarn', #glyph + 2, #glyph + 3 } end
+  if ev and ev.blank_file and room > 4 then
+    add('  ' .. clip(ev.format.eol and '↵' or '0 B', room), 'Added')
+  elseif ev and ev.format_detail and room > 4 then
+    add('  ' .. clip(ev.format_detail, room), 'Comment')
+  elseif ev and ev.note and room > 4 then
+    add('  ' .. clip(fn.strtrans(ev.note), room), 'Comment')
+  elseif room > 4 then
+    local new = h.variants[h.committed or h.variant]
+    local both = #new > 0 and #h.old > 0
+    local before, after = preview(h.old, room), preview(new, room)
+    local available = room - (both and fn.strdisplaywidth(' → ') or 0)
+    local left = math.min(fn.strdisplaywidth(before),
+      math.max(math.floor(available / 2), available - fn.strdisplaywidth(after)))
+    line = line .. '  '
+    if #h.old > 0 then add(clip(before, left), 'Removed') end
+    if both then add(' → ', 'Comment') end
+    if #new > 0 then add(clip(after, available - left), 'Added') end
+  end
+  return line, ranges
+end
+
 local function change_lines(panel, width)
   local lines, styles, selected = {}, {}, nil
   local rows = changes.list(panel.workspace, panel.root)
   local focused = owner_for(panel) or panel.review
-  panel.rows = rows
+  panel.rows, panel.disk = rows, false
   for i, row in ipairs(rows) do
-    local h = row.hunk
-    if row.group == focused and row.index == row.group.index then
-      selected = i
-    elseif not selected and h.target.path == panel.file then
-      selected = i
+    if row.operation then
+      lines[i], styles[i] = disk_row(row.operation, not panel.disk, width)
+      panel.disk = true
+      if panel.pending_disk == row.group.order and not selected and not row.operation.decision then selected = i end
+    else
+      if not panel.pending_disk then
+        if row.group == focused and row.index == row.group.index then
+          selected = i
+        elseif not selected and row.hunk.target.path == panel.file then
+          selected = i
+        end
+      end
+      lines[i], styles[i] = text_row(row, width)
     end
-    local glyph, hl = text.decision(h.decision)
-    local prefix = ' ' .. glyph .. ' '
-    local address = fn.strtrans(row.path) .. ':' .. row.line
-    local space = width - fn.strdisplaywidth(prefix)
-    local line = prefix .. text.trailing(address, space - math.min(14, math.floor(space / 3)))
-    local room = width - fn.strdisplaywidth(line) - 2
-    local ranges = { { hl, 1, #glyph + 1 }, { 'Directory', #glyph + 2, #line } }
-    local function add(s, color)
-      local pos = #line
-      line = line .. s
-      ranges[#ranges + 1] = { color, pos, #line }
-    end
-    if room > 4 then
-      local new = h.variants[h.committed or h.variant]
-      local both = #new > 0 and #h.old > 0
-      local before, after = preview(h.old, room), preview(new, room)
-      local available = room - (both and fn.strdisplaywidth(' → ') or 0)
-      local left = math.min(fn.strdisplaywidth(before),
-        math.max(math.floor(available / 2), available - fn.strdisplaywidth(after)))
-      line = line .. '  '
-      if #h.old > 0 then add(clip(before, left), 'Removed') end
-      if both then add(' → ', 'Comment') end
-      if #new > 0 then add(clip(after, available - left), 'Added') end
-    end
-    lines[i], styles[i] = line, ranges
   end
+  panel.pending_disk = nil
   return lines, styles, selected or 1
 end
 
@@ -85,6 +109,9 @@ local function history_lines(panel, refresh)
   local lines, offset, snapshot = require('llmfe.transcript').lines(panel.workspace, panel.root,
     refresh and panel.snapshot, panel.focus)
   panel.snapshot = snapshot
+  if panel.evidence then
+    vim.list_extend(lines, require('llmfe.transcript').evidence(panel.evidence))
+  end
   local styles = {}
   for i, line in ipairs(lines) do
     local hl = history_hl[line:sub(1, 2)] or history_hl[line:sub(1, 3)]
@@ -97,14 +124,20 @@ local function owns_window(panel)
   return api.nvim_win_is_valid(panel.win) and api.nvim_win_get_buf(panel.win) == panel.buf
 end
 
+local function reading_at(buf, cursor)
+  if cursor[1] < api.nvim_buf_line_count(buf) then return cursor end
+  local line = api.nvim_buf_get_lines(buf, -2, -1, true)[1]
+  -- gk can move several screen rows up in one wrapped final line.
+  if line and line:find('[^\128-\191]', cursor[2] + 2) then return cursor end
+end
+
 local function render(panel, refresh)
   local buf, win = panel.buf, panel.win
   if win and not owns_window(panel) then return end
   local history = panel.kind == 'history'
   local cursor = refresh and api.nvim_win_get_cursor(win)
   local previous = not history and (cursor and panel.rows[cursor[1]] or panel.selected)
-  local reading = history and (cursor and cursor[1] < api.nvim_buf_line_count(buf) and cursor
-    or not cursor and panel.reading)
+  local reading = history and (cursor and reading_at(buf, cursor) or not cursor and panel.reading)
   local width = math.max(1, math.min(vim.o.columns - 4, math.max(60, math.floor(vim.o.columns * 0.86))))
   local lines, styles, selected, offset
   if history then lines, styles, selected, offset = history_lines(panel, refresh)
@@ -115,8 +148,11 @@ local function render(panel, refresh)
   local height = math.max(1, math.min(vim.o.lines - 4, math.floor(vim.o.lines * 0.7), total))
   local title = history and ' Output ' or ' Changes '
   local footer = history and ' Tab changes   Esc ' or ' ↵ jump   Tab output   Esc '
+  if not history and panel.disk then
+    footer = panel.rows[1].operation and ' ↵ confirm   ⌫ ✗   Esc ' or ' ↵ jump / confirm   ⌫ ✗   Esc '
+  end
   local owner = history and owner_for(panel)
-  if owner and owner.phase == 'paused' then
+  if owner and (owner.phase == 'paused' or owner.run and owner.hunks) then
     footer = ((owner.approval or owner.confirm) and ' ↵ scope  ' or ' ↵ review  ') .. footer
   elseif owner and owner.activity then
     local activity = owner.activity
@@ -141,7 +177,10 @@ local function render(panel, refresh)
   end
   if previous then
     for i, entry in ipairs(panel.rows) do
-      if entry.hunk == previous.hunk then selected = i break end
+      if entry.hunk and entry.hunk == previous.hunk or entry.operation and entry.operation == previous.operation then
+        selected = i
+        break
+      end
     end
   elseif reading then
     selected = reading[1]
@@ -158,7 +197,11 @@ local function render(panel, refresh)
       api.nvim_buf_set_extmark(buf, ns, offset + i - 1, chunk[2], { end_col = chunk[3], hl_group = chunk[1] })
     end
   end
-  api.nvim_win_set_cursor(win, { math.max(1, math.min(total, selected)), reading and reading[2] or 0 })
+  local line = math.max(1, math.min(total, selected))
+  local col = 0
+  if reading then col = reading[2]
+  elseif history then col = #(api.nvim_buf_get_lines(buf, line - 1, line, true)[1] or '') end
+  api.nvim_win_set_cursor(win, { line, col })
 end
 
 function M.refresh(workspace, log)
@@ -188,19 +231,19 @@ function M.close(workspace, resume, destination)
   end
 end
 
-function M.open(workspace, kind, owner)
+function M.open(workspace, kind, owner, opts)
   if workspace.panel then
     local panel = workspace.panel
     if not owns_window(panel) then return M.close(workspace) end
-    if kind == 'history' and panel.focus and not owner then
+    if kind == 'history' and panel.focus and not owner and not opts then
       -- An explicit :LLMFEHistory always restores the whole project.
-      panel.focus, panel.owner, panel.serial, panel.reading = nil, nil, nil, nil
+      panel.focus, panel.owner, panel.serial, panel.reading, panel.evidence = nil, nil, nil, nil, nil
       if panel.kind == kind then return render(panel) end
     end
     if panel.kind == kind then return end
     local cursor = api.nvim_win_get_cursor(panel.win)
     if panel.kind == 'changes' then panel.selected = panel.rows[cursor[1]]
-    else panel.reading = cursor[1] < api.nvim_buf_line_count(panel.buf) and cursor end
+    else panel.reading = reading_at(panel.buf, cursor) end
     panel.kind = kind
     return render(panel)
   end
@@ -215,6 +258,12 @@ function M.open(workspace, kind, owner)
   }
   if owner then
     panel.owner, panel.serial, panel.focus = owner, owner.serial, owner.activity.log
+  elseif opts then
+    panel.pending_disk = opts.pending_disk
+    if opts.hunk then
+      panel.evidence = opts.hunk
+      panel.focus = opts.hunk.evidence[opts.hunk.variant].log
+    end
   end
   if front.phase == 'review' then
     panel.review, panel.page = front, front.view.page
@@ -236,19 +285,33 @@ function M.open(workspace, kind, owner)
   end
   local function close() M.close(workspace, true) end
   bind('q', close)
+  vim.keymap.set('n', 'G', function()
+    return panel.kind == 'history' and vim.v.count == 0 and 'G$' or 'G'
+  end, { buf = buf, expr = true, silent = true })
   bind('<Esc>', close)
-  bind('<Tab>', function() M.open(workspace, panel.kind == 'history' and 'changes' or 'history', panel.owner) end)
+  bind('<Tab>', function() M.open(workspace, panel.kind == 'history' and 'changes' or 'history', panel.owner, panel.evidence) end)
+  bind('<M-Left>', function() M.open(workspace, 'changes', panel.owner) end)
+  bind('<M-Right>', function() M.open(workspace, 'history', panel.owner, panel.evidence) end)
+  bind('<BS>', function()
+    if panel.kind ~= 'changes' then return end
+    local row = panel.rows[api.nvim_win_get_cursor(panel.win)[1]]
+    if row and row.operation then require('llmfe.native.disk').choose(workspace, row, false) end
+  end)
   bind('<CR>', function()
     if panel.kind == 'history' then
       local owner = owner_for(panel)
-      if owner and owner.phase == 'paused' then
+      if owner and (owner.phase == 'paused' or owner.run and owner.hunks) then
         M.close(workspace, false, owner)
-        if owner_for(panel) then workspace:jump(owner) end
+        if owner_for(panel) then
+          if owner.phase == 'paused' then workspace:jump(owner)
+          elseif owner.hunks then changes.select(workspace, { group = owner, hunk = owner.hunks[owner.index], index = owner.index }) end
+        end
       end
       return
     end
     local row = panel.rows[api.nvim_win_get_cursor(panel.win)[1]]
     if not row then return end
+    if row.operation then return require('llmfe.native.disk').choose(workspace, row, true) end
     M.close(workspace, false, row.group)
     local ok, err = changes.select(workspace, row)
     if not ok then api.nvim_echo({ { '! ' .. err, 'DiagnosticWarn' } }, false, {}) end

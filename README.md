@@ -1,5 +1,9 @@
 # nvim.llmfe
 
+Run Codex or OpenCode from a Neovim buffer. Follow the agent's public
+activity, see each completed edit immediately and keep or undo it in place.
+**Text stays unsaved.** You control `:w`.
+
 ```text
 v / V  →  ,a  →  ❯ simplify  ↵  →  ↵ ✓ / ⌫ ✗  →  next
           ↑                        │
@@ -53,6 +57,76 @@ make demo     # Neovim 0.12+ · offline · deterministic edits
 | `fast = true` | [Fast](https://learn.chatgpt.com/docs/agent-configuration/speed) · higher usage · `! fast` if unavailable |
 | `fast = false` | Request Standard for edit turns |
 
+## Native Codex and OpenCode
+
+Requires Neovim 0.12+, Linux user namespaces, `/usr/bin/bwrap` and a configured
+[Codex app-server](https://learn.chatgpt.com/docs/app-server) or
+[OpenCode v2](https://opencode.ai/docs/build/api) CLI. Use a project directory
+outside system paths and below your home directory or in another workspace.
+Isolation failure stops the request. `:LLMFEHistory` shows the cause.
+
+1. Press `<leader>a` (shown as `,a`) in a file or selection. Enter your request.
+   LLMFE sends the task, focus, explicit targets, read-only references and
+   configured conventions. The initial instruction has no source dump or JSON schema.
+2. The agent uses its own tools, instructions, skills, MCP servers and subagents.
+   Neovim overrides only settings you specify. Answer permission requests and
+   questions in Neovim. The agent may work across files. A `+` marks extra scope.
+3. Each request gets a fresh private project at the original path inside
+   Bubblewrap. A background worker copies allowed files, cloning when possible,
+   and overlays unsaved buffers. It watches completed writes, checks at tool
+   boundaries and reconciles the whole tree before review.
+4. Text appears in modified buffers with a blue ●. Use Enter to keep it or
+   Backspace to undo it. Independent typing merges automatically. Overlap shows
+   `!` and keeps your text visible. Enter asks before replacing it. Backspace
+   keeps your version. A later scan cannot silently reapply a rejected change.
+5. A fresh read-only reviewer inspects the task and actual diff while local
+   checks run. Confirmed defects go back to the editing session. Changed revisions
+   get a new review until completion, cancellation, failure or a repeated revision.
+   Missing explanations leave the diff available. `! review` marks incomplete review.
+
+```text
+⠹ codex     reading    src/cache.lua                   2s   ,a output
+⠹ agent     searching  get_user
+⠹ opencode  running    make test
+⠹ reviewer  checking   src/cache.lua
+
+╭─────────────────────────────────────────────╮
+│ Cache key omits tenant → include tenant ID  │
+│ ↳ cache_spec.lua:84              ✓ verified │
+╰─────────────────────────────────────────────╯
+- return cache[id]
++ return cache[tenant][id]
+                       2/7   ↵ ✓   ⌫ ✗   ,a ↻
+```
+
+The hint belongs to the selected version. `?` signals missing evidence or
+verification. A verified badge requires a mapped, passing local check for the
+same revision and current evidence. An agent's test claim alone cannot earn it.
+Use Alt-→ for the public transcript, focused diff and cited source line.
+`:LLMFEReport` shows checks, findings and gaps.
+
+### Files and side effects
+
+- The working copy includes allowed dotfiles and uncommitted changes. Ignore
+  rules, exclusions, symlink checks and credential screening apply. Explicit
+  targets and `#path` can include ignored files. Exclusions still win.
+  With Git installed, a Git project gets a clean private baseline of that copy.
+  The real index, history, hooks and remotes stay outside the mount.
+- The agent gets a private home and temporary directory with access to its own
+  provider configuration, installation and persistent state. Provider network
+  access remains available. Native permissions still govern external actions,
+  including MCP calls. Text rollback cannot reverse external actions or
+  writes you explicitly authorized.
+- Save text yourself with `:w` (`:w ++p` for new directories). Use Alt-← for
+  the separate **Disk** rows. Enter opens a confirmation for one rename,
+  deletion, binary file or permission change. Backspace declines it. Dirty or
+  changed sources block unsafe operations. Identical moves with unchanged modes
+  can appear as renames. Moves with edits can appear as creation plus deletion.
+  Save a new script or confirm its binary content before approving its mode.
+- Cancellation keeps mirrored text and prior decisions. Open `:LLMFEChanges`
+  to revisit them or `:LLMFERollback` to restore the latest matching group.
+  Unconfirmed disk operations from the cancelled run are discarded.
+
 ## Keys
 
 ```text
@@ -67,25 +141,25 @@ make demo     # Neovim 0.12+ · offline · deterministic edits
 
 | Input | Action |
 |---|---|
-| `,a` | Whole live file → instruction |
-| `v` / `V` → `,a` | Exact characters / lines → instruction |
+| `,a` | Focus the current file → instruction |
+| `v` / `V` → `,a` | Focus the selected characters / lines → instruction |
 | `↑` / `↓` in prompt | Move through text, including wrapped rows · Up in an empty prompt recalls sent prompts and unsent drafts |
 | Switch buffers | Keep a separate open draft per buffer · return to resume at the same cursor and selection |
 | `Shift-Enter` / `Ctrl-J` | New line · use `Ctrl-J` if your terminal sends Enter for both |
 | `Ctrl-V` / terminal paste | System clipboard / terminal paste shortcut, usually `Ctrl-Shift-V` |
 | `Ctrl-R` then register | Paste a Neovim register |
 | `Esc` in prompt | Close without sending · keep draft in history and preserve any review |
-| `Enter` in prompt | Submit · confirm inferred scope |
+| `Enter` in prompt | Submit · confirm inferred scope for isolated providers |
 | `,a` or `g` on the blue running line | Open live output for this request |
 | `g` or `G` in Output | Jump to the latest line and follow new output |
-| `Enter` in focused Output | Open the waiting scope request or diff · no approval or edit yet |
+| `Enter` in focused Output | Jump to the waiting diff or scope request without approving it |
 | `,a` / `Esc` in Output | Return to the source |
 | `? scope` · highlighted source | Enter allows this range · Backspace stops · Esc pauses |
 | `Alt-↑` / `Alt-↓` during review | Previous / next change in this request · wraps across files and includes decided changes |
-| `Alt-←` / `Alt-→` during review | Open change list / model output |
-| `Enter` ↵ ✓ | Apply or keep this change → next undecided |
+| `Alt-←` / `Alt-→` during review | Changes including prior decisions / full output and evidence |
+| `Enter` ↵ ✓ | Keep this version → next undecided |
 | `Backspace` ⌫ ✗ | Reject this change or undo its acceptance → next undecided |
-| `,a` during review | Refine only the current change, including a previous ✓ or ✗ |
+| `,a` during review | Refine the current change, including a previous ✓ or ✗ |
 | `Tab` during review | Cycle versions before choosing |
 | `PgDn` / `PgUp` | Same change · accept or reject from any page |
 | `Esc` / leave change / insert | Pause · restore keys |
@@ -101,8 +175,8 @@ make demo     # Neovim 0.12+ · offline · deterministic edits
 | `:LLMFEContext` | Inspect retrieved paths, ranges and reasons |
 | `:LLMFEReport` | Inspect evidence, diagnostics, review and checks |
 | `:LLMFERollback` | Revert the last reviewed group across buffers · refuses changed or locked sources |
-| `:LLMFE!` | Cancel current request · discard its remaining proposals |
-| `:LLMFE! all` | Cancel all requests · discard all remaining proposals |
+| `:LLMFE!` | Cancel the current request · keep visible native edits |
+| `:LLMFE! all` | Stop all requests and queued work |
 | `:LLMFEForget` | Clear local project memory, prompts, output, reviews and cache · detach provider session |
 
 Prompts and unsent drafts follow the project across files, selections and restarts.
@@ -126,12 +200,12 @@ and selection. A refinement opened on the same file keeps the earlier draft inta
 
 **In the list** use `j` / `k` or arrows, `/` to search, `Enter` to jump to the
 full inline diff, `Tab` to switch between changes and output, and `Esc` or `q` to return.
-Opening a change leaves the buffer untouched. Green ✓ marks applied edits, red ✗
+Opening a change leaves the buffer untouched. Green ✓ marks kept edits, red ✗
 marks declined edits and blue ● marks pending ones. The same signs appear in the gutter.
 
 **In the diff** `Enter` applies the selected version. `Backspace` on ✓ restores
 that change's original text. Each write to a buffer gets a native undo step.
-Only `:w` saves to disk. Reopening relies on live buffer positions, so decisions
+Only `:w` saves text to disk. Reopening relies on live buffer positions, so decisions
 can be changed during this session while the relevant text still matches.
 The project transcript remains readable after restart.
 
@@ -167,8 +241,8 @@ If a waiting change shares the running line, use `:LLMFE` to open the oldest rev
 Use `,a` for immediate access. Lowercase `g` waits for Neovim's `timeoutlen`
 so `gg`, `gd` and other longer commands still work. Existing `g` mappings take
 priority. With `notimeout`, use `,a`. Scroll up to pause following output.
-The label `proposal` means the model suggested edits. Wait for `↵ review`
-to open the diff, then choose each change. Only `:w` saves to disk.
+During silence the last public action stays visible with elapsed time. A focused
+diff takes over `,a` for refinement once the task finishes.
 
 ```text
 stay put    → open inline
@@ -178,18 +252,27 @@ Esc         → pause · restore both markers
 
 | Provider | Overlapping requests |
 |---|---|
-| Codex · OpenCode · Gemini ACP | One process · independent threads or sessions |
+| Native Codex · OpenCode | Separate private projects and processes · primary session resumes |
+| Isolated Codex · OpenCode · Gemini ACP | One process · separate threads or sessions |
 | Local HTTP | Independent requests |
 | Pi · Claude Code | Parallel request preparation · queued turns on one stream |
 
 ```text
 requests    no plugin cap · provider capacity and rate limits apply
 review      one expanded change · background replies stay inline
-memory      shared project decisions · primary session saved for restart
+memory      project prompts and drafts · primary session saved for restart
 conflict    unrelated changes move anchors · overlapping edits rechecked
 ```
 
-## Project context · on by default
+## Isolated providers and discovery disabled
+
+This section and the isolated review rules below cover custom adapters,
+Claude, Pi, Gemini ACP, local HTTP and any provider with `discovery = false`.
+Codex and OpenCode use this tool-disabled path only with discovery disabled
+or a custom adapter override. Here a selection is a strict edit boundary.
+Additional ranges require approval before generation. Cancelling discards
+undecided proposals and keeps previous decisions.
+
 
 LLMFE checks the project file list against ignore rules and permissions, then
 sends the full editable text, explicit `#path` references and applicable project
@@ -253,7 +336,7 @@ The plugin reuses a selection's previous decisions only when that selection matc
 | Provenance | `require("llmfe").context()` → path, range, source revision, digest, retrieval reason |
 | Resume | Replay interrupted lookups through current permissions · changed sources invalidate retained evidence |
 
-## Review and verification
+### Isolated review and verification
 
 ```text
 low risk       reconstruct → local checks → self-review
@@ -298,27 +381,30 @@ inferred relationships and passing tests carry no formal correctness guarantee.
 
 ## Scope
 
+With native agents these paths and ranges describe the focus. Extra edits
+receive a `+` in review. With isolated providers they define the editable scope.
+
 ```text
 ❯ remove allocations                                  selection / whole file
 ❯ remove allocations in this file                     whole buffer
-❯ remove allocations in C files, skip tests           editable filter + count → ↵
-❯ @src/**/*.{c,h} !src/vendor/** remove allocations    explicit globs → generate
+❯ remove allocations in C files, skip tests           inferred file filter
+❯ @src/**/*.{c,h} !src/vendor/** remove allocations    explicit globs
 ❯ #src/types.h align signatures                        extra read-only context
 ❯ @"src/my file.c" simplify                            quoted path
-❯ create src/cache.h for these declarations            + src/cache.h → ↵
+❯ create src/cache.h for these declarations            + src/cache.h
 ❯ + src/cache.h declare get_user                       new buffer → ↵ → :w
 ```
 
 | Boundary | Rule |
 |---|---|
 | Root | `root` override → Git / Perforce → LSP → working directory / file directory |
-| Paths | Root-relative · no symlinks · existing parent for new files |
+| Paths | Root-relative · no symlinks · isolated creation requires an existing parent |
 | Editable globs | `rg` or Git · ignored files skipped |
 | Multiline | Scope on line 1 · later lines stay literal · quote a standalone bare path, e.g. `@"Makefile"` |
-| `#path` | Complete read-only file · requires discovery |
+| `#path` | Complete read-only file · requires discovery · read-only mount for native providers |
 | `!glob` / `exclude` | Wins over editable targets and new context |
-| Inferred scope | Recognized file-type suffixes · editable confirmation |
-| Unsupported | Blockwise selection · file deletion / rename · auto-checkout · auto-save |
+| Inferred scope | Recognized file-type suffixes · isolated providers ask for confirmation |
+| Unsupported | Blockwise selection · auto-checkout · auto-save · disk operations on isolated providers |
 
 ## Defaults
 
@@ -333,12 +419,12 @@ require("llmfe").setup({
   exclude = { "**/vendor/**", "**/generated/**", "**/.env*" },
   discovery = true,
   review = {
-    independent = "auto", -- "auto" | "always" | "required" | false
+    independent = "auto", -- isolated review policy · native always gets a fresh reviewer
   },
   verification = false,  -- opt in with trusted verification.checks
   memory = {
     persist = true,
-    compact = "after_review", -- false → local record only
+    compact = "after_review", -- isolated conversations · native agents manage their own context
     instructions = {},        -- string or list
     conventions = {},         -- string or list
   },
@@ -347,7 +433,7 @@ require("llmfe").setup({
 
 Unsupported setup options raise an error. The optional sandboxed verification
 commands have their own [resource protections](doc/verification.md).
-The first request after this upgrade starts a fresh provider conversation.
+Native sessions start fresh when switching from the isolated protocol.
 Subsequent restarts can resume sessions with the same provider settings and permissions.
 
 ## Providers
@@ -362,17 +448,18 @@ Subsequent restarts can resume sessions with the same provider settings and perm
 | `local` | HTTP · `/v1/chat/completions` · `url = "http://127.0.0.1:8012/v1"` | Server model ID | Local |
 
 ```text
-CLI        native authentication · neutral working directory · tools disabled
+native     own provider settings · private project · native tools and permissions
+isolated   neutral working directory · tools disabled
 ACP        Gemini only · deny-all policy required
 HTTP       existing loopback server · /models + /chat/completions · JSON schema
 effort     advertised model levels only
 session    lazy start → reuse → VimLeave → stop → resume when available
-projects   Codex / OpenCode / Pi / Gemini → one process · separate sessions
+projects   isolated Codex / OpenCode / Pi / Gemini → one process · separate sessions
            Claude → process restart on project switch
-memory     stdpath("state")/llmfe/ · private project JSON · 32 recent decisions
+isolated   stdpath("state")/llmfe/ · private project JSON · 32 recent decisions
            reviewed edits · conditions · verified checks · unresolved findings
            file references · fingerprints · session IDs · 5 interrupted query plans
-review     ≥1 acceptance → reconcile live edits → compact once
+           ≥1 acceptance → reconcile live edits → compact once
 cache      in-memory source cache · 8 MiB / 512 files · recheck before reuse
            stable prompt prefix · provider dependent
 ```
@@ -381,15 +468,16 @@ cache      in-memory source cache · 8 MiB / 512 files · recheck before reuse
 
 | Boundary | Behavior |
 |---|---|
-| Configured provider | Instructions, targets, recent decisions, permitted paths and excerpts |
-| Project reads | Skip ignored / excluded paths, symlinks, binary files and common credential files |
+| Native agent | Compact instruction and permitted workspace · its tools choose the material sent to the provider |
+| Isolated provider | Instructions, targets, recent decisions, permitted paths and excerpts |
+| Project reads | Skip excluded paths, symlinks and common credentials · binary assets available only in the native copy |
 | Embedded secrets | Best-effort detection · add sensitive paths to `exclude` |
 | Local records | `memory.persist = false` keeps decisions, prompt recall and output in memory only |
 | Prompt and output history | Private per-project `.prompts` and `.activity` files under `stdpath("state")/llmfe/` · can include source code · never attached automatically to requests |
-| Public output | Assistant text and structured results · private reasoning, tool events and transport envelopes excluded |
+| Public output | Assistant text, public activity and reviewed results · private reasoning, raw tool payloads and transport envelopes excluded |
 | Pi and Claude | A private temporary file holds system instructions for the lifetime of the CLI process |
 | Provider history | Provider retention settings apply · exclusions affect new input |
-| Native compaction | Rechecks decision and reference permissions before sending · may use additional model tokens |
+| Isolated compaction | Rechecks decision and reference permissions before sending · may use additional model tokens |
 
 ## Custom Lua adapter
 
@@ -481,9 +569,17 @@ Neither grants access to files or prevents review of an otherwise valid proposal
 
 ## Verification
 
+The offline native benchmark measures workspace preparation, initial request
+size and latency, first visible edit, streaming and navigation with redraw.
+It asserts a constant initial instruction across source sizes and a navigation
+p95 below 16 ms. The native integration fixtures invoke installed CLIs using
+temporary homes and scripted loopback model responses.
+
 ```sh
-make test                                        # headless · Python 3 · Git · rg
-make bench                                       # 8,689 files · direct edit and three-hop lookup · rg and Lua
+make test                                        # headless · Linux · Bubblewrap · Python 3 · Git · rg
+make isolated                                    # fail if any required sandbox test cannot run
+make bench                                       # 8,689 files · isolated and native · offline timings
+make native                                      # installed Codex and OpenCode · loopback model fixtures
 make native ADAPTERS="codex opencode pi claude acp"  # installed CLIs · local synthetic APIs
 LLMFE_NATIVE_DEFAULTS=1 make native ADAPTERS="codex opencode pi claude acp"
 make live MODEL=/path/to/model.gguf              # local llama-server · CPU

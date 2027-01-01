@@ -1,5 +1,5 @@
 -- Local display only. Persist rendered public replies, never transport
--- envelopes, request payloads, session identifiers or tool events.
+-- envelopes, permission responses, session identifiers or private reasoning.
 local Journal = require('llmfe.journal')
 local scope = require('llmfe.scope')
 local Project = require('llmfe.project')
@@ -116,6 +116,43 @@ local names = {
   self_review = 'Self review', independent_review = 'Independent review',
 }
 
+-- Native transports emit public text deltas between tool events. Keep
+-- chunks until a boundary so a split secret is redacted as a whole.
+function Log:public(text)
+  if self.closed then return end
+  self.deltas = self.deltas or {}
+  self.deltas[#self.deltas + 1] = text
+end
+
+function Log:event(prefix, text)
+  if self.closed then return end
+  if self.deltas then
+    add(self.record.lines, '  ', table.concat(self.deltas))
+    self.deltas = nil
+  end
+  add(self.record.lines, prefix, text)
+end
+
+-- Expand just the selected revision on demand. Its code stays in the
+-- review, outside the persistent log, even for a whole-file replacement.
+function M.evidence(h)
+  local ev = h.evidence[h.variant]
+  local title = ('› %s:%d  ·  %d/%d'):format(label(h.target.relative), ev.line or h.first + 1, h.variant, #h.variants)
+  local rows = { '', title }
+  if ev.format_detail then rows[#rows + 1] = '  ' .. ev.format_detail end
+  for _, part in ipairs({ { '- ', h.old }, { '+ ', h.variants[h.variant] } }) do
+    if #part[2] > 0 then
+      local code = clean(table.concat(part[2], '\n'))
+      for line in vim.gsplit(code, '\n', { plain = true }) do rows[#rows + 1] = part[1] .. line end
+    end
+  end
+  rows[#rows + 1] = '  ' .. label(ev.note or '?')
+  for _, ref in ipairs(ev.refs) do
+    rows[#rows + 1] = ('  ↳ %s:%d  %s'):format(label(ref.path), ref.line, label(ref.text or ''))
+  end
+  return rows
+end
+
 function Log:start(stage, paths)
   if self.closed then return end
   if self.turn then self:answer() end
@@ -172,6 +209,7 @@ end
 function Log:finish(status)
   if self.closed then return end
   self:answer()
+  self:event()
   self.closed = true
   local state, record = self.state, self.record
   state.active[self] = nil
@@ -221,6 +259,7 @@ function M.lines(workspace, root, previous, focus)
   local function current(log)
     local rows = vim.list_extend({}, log.record.lines)
     if log.turn then show(rows, log.turn, true) end
+    if log.deltas then add(rows, '  ', table.concat(log.deltas)) end
     records[#records + 1] = { stamp = log.record.stamp, lines = rows }
   end
   if focus then

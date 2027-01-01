@@ -46,6 +46,11 @@ local function render(text, prefix, newline, eol)
   return prefix .. text .. (eol and newline or '')
 end
 
+local function encoded(text, format)
+  local sep = ({ dos = '\r\n', mac = '\r' })[format.fileformat] or '\n'
+  return render(text, format.bomb and bom or '', sep, format.eol)
+end
+
 -- The editor and patch validator work in logical lines. Preserve executable
 -- mode, BOM, CRLF and missing terminal newlines in the executable snapshot.
 local function contents(view, src, stat, change)
@@ -94,6 +99,8 @@ local function contents(view, src, stat, change)
   if not change then return raw, raw end
   if change.applied then
     if text ~= change.after then return nil, 'stale' end
+    if change.format and raw ~= encoded(text, change.format) then return nil, 'stale' end
+    if change.old_format then return encoded(change.before or '', change.old_format), raw end
     return render(change.before or '', prefix, newline, eol), raw
   end
   if text ~= change.before then return nil, 'stale' end
@@ -104,10 +111,11 @@ local function stamp(src, stat)
   if not src then return '-' end
   local opt = src.buf and vim.bo[src.buf]
   return table.concat({
-    src.key, stat and stat.mode or 0, opt and opt.fileformat or '',
+    src.key, stat and stat.mode or 0, opt and stamp_source(stat) or '', opt and opt.fileformat or '',
     opt and opt.bomb and 1 or 0, opt and opt.endofline and 1 or 0,
   }, ':')
 end
+M.stamp = stamp
 
 -- Read all permitted files before invoking any verifier. An incomplete
 -- snapshot must never produce a passing result.
@@ -174,9 +182,10 @@ function M.capture(view, files, limit, policy)
   return snapshot
 end
 
-function M.current(view, snapshot)
+function M.current(view, snapshot, observe)
   if not view:index() or view.policy ~= snapshot.policy or #view.files ~= snapshot.count then return false end
   if #snapshot.added > 0 and not view:authorize(snapshot.added, true) then return false end
+  if observe and not observe(view) then return false end
   for _, name in ipairs(view.files) do
     local src = view:locate(name)
     if snapshot.stamps[name] ~= stamp(src, src and uv.fs_lstat(src.path)) then return false end

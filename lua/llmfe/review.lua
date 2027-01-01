@@ -68,22 +68,31 @@ function M:display(issue)
   self.view:clear(true)
   local h = self.hunks[self.index]
   self:report(self.plan.root, h.evidence[h.variant].refs)
-  local buf, reason = targets.bind(self.plan, self.hunks, h)
+  local native = self.plan.native and require('llmfe.native.buffers')
+  local buf, reason
+  if native then
+    local at, why = native.current(self.plan, h)
+    if not at then return self:pending(why) end
+    buf = at.buf
+  else
+    buf, reason = targets.bind(self.plan, self.hunks, h)
+  end
   if self.serial ~= serial then return end
   if not buf then return self:pending(reason) end
   local switched = switch(buf)
   -- BufRead and BufEnter hooks can cancel a review or start another one.
   if self.serial ~= serial then return end
   if not switched then return self:pending('buffer') end
-  local span, stale = targets.current(self.plan, h)
+  local span, stale, live = (native or targets).current(self.plan, h)
   if not span then return self:pending(stale) end
-  if not stale then
+  if not stale and not native then
     local _, problem = transaction.check(self)
     issue = issue or problem
   end
   self.phase, self.stale, self.issue = 'review', stale, issue
-  local hint = issue or transaction.hint(self)
+  local hint = issue or not native and transaction.hint(self)
   local applied = h.decision == 'accepted' and h.committed == h.variant
+  if native then applied = not stale and h.visible == h.variant end
   self.view:show({
     win = api.nvim_get_current_win(),
     buf = buf,
@@ -92,7 +101,11 @@ function M:display(issue)
     col = span.col,
     end_col = span.end_col,
     linewise = span.linewise,
-    old = applied and h.old or targets.expected(h),
+    old = applied and h.old or native and live or targets.expected(h),
+    explanation = native and require('llmfe.native.evidence').hint(self, h, stale),
+    extra = h.extra,
+    conflict = h.conflict or native and stale,
+    running = self.run ~= nil,
     applied = applied,
     decision = h.decision,
     new = h.variants[h.variant],
@@ -107,14 +120,17 @@ function M:display(issue)
       local row = next_span and next_span.row or other.offset + (other.target.span and other.target.span.row or 0)
       return row, other.decision
     end,
-    stale = stale,
+    stale = not native and stale,
     readonly = targets.locked(buf),
     key = self.config.key_hint,
     issue = hint and '! ' .. hint or nil,
     actions = {
       move = function(delta) self:move(delta) end,
       changes = function() self.workspace:inspect('changes') end,
-      history = function() self.workspace:inspect('history') end,
+      history = function()
+        require('llmfe.inspector').open(self.workspace, 'history', self.run and self or nil,
+          native and { hunk = h } or nil)
+      end,
       accept = function() self:decide(true) end,
       reject = function() self:decide(false) end,
       cycle = function()
@@ -135,13 +151,18 @@ end
 
 -- Navigation never commits a choice. Only a decision advances to the
 -- next unresolved change, including ones skipped earlier in the file.
-local function advance(self)
+function M:advance()
   for step = 1, #self.hunks - 1 do
     local index = (self.index - 1 + step) % #self.hunks + 1
     if not self.hunks[index].decision then
       self.index = index
-      return self:display()
+      return self:display(self.plan.native and self.issue or nil)
     end
+  end
+  if self.run then
+    self.view:clear()
+    self.phase, self.away = 'generating', true
+    return self.workspace:refresh()
   end
   self:finish()
 end
@@ -150,8 +171,9 @@ function M:decide(accept)
   if self.phase ~= 'review' then return end
   if not self.view:contains(here()) then return self:pause() end
   local h = self.hunks[self.index]
+  if self.plan.native then return require('llmfe.native.review').decide(self, accept) end
   local previous = h.slot and self.decisions[h.slot]
-  if previous and previous.accepted == accept and h.committed == h.variant then return advance(self) end
+  if previous and previous.accepted == accept and h.committed == h.variant then return self:advance() end
   local ok, err = transaction.decide(self, accept)
   if not ok then return self:display(err ~= 'readonly' and err or nil) end
   if self.reopened then
@@ -192,7 +214,7 @@ function M:decide(accept)
   self.session:record(self.origin.root, choice, previous)
   if previous and previous.accepted then self.applied = self.applied - 1 end
   if accept then self.applied = self.applied + 1 end
-  advance(self)
+  self:advance()
 end
 
 function M:settle()

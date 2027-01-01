@@ -30,10 +30,12 @@ local function ready(edit)
     }
     count = #a.items - a.index + 1
   end
-  local next_mark = { origin = origin, target = target, count = count, issue = edit.issue }
+  local progress = edit.run and edit.run.progress
+  local busy = progress and { buf = progress.buf, row = progress:progress_row() }
+  local next_mark = { origin = origin, target = target, count = count, issue = edit.issue, busy = busy }
   if not vim.deep_equal(next_mark, edit.locator) then
     edit.locator = next_mark
-    edit.view:ready(origin, target, count, edit.config.key_hint, edit.issue)
+    edit.view:ready(origin, target, count, edit.config.key_hint, edit.issue, busy)
   end
   return count, address(target or origin)
 end
@@ -42,12 +44,11 @@ function M.refresh(workspace)
   local running, count, failed, empty = 0, 0, 0, 0
   local oldest, location, error_text
   for _, edit in ipairs(workspace.edits) do
+    if edit.run or edit.phase == 'generating' then running = running + 1 end
     if edit.phase == 'paused' then
       local remaining, path = ready(edit)
       count = count + remaining
       if not oldest or edit.order < oldest.order then oldest, location = edit, path end
-    elseif edit.phase == 'generating' then
-      running = running + 1
     elseif edit.phase == 'error' then
       failed = failed + 1
       local result = edit.outcome

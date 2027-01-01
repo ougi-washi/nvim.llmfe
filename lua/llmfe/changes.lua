@@ -6,10 +6,24 @@ local M = {}
 
 local fields = { 'origin', 'plan', 'hunks', 'decisions', 'applied', 'ns', 'order', 'inspection', 'final_id' }
 
-function M.archive(edit)
-  if not edit.hunks or #edit.decisions == 0 or edit.workspace.closed then return end
+local function retain(edit)
   local saved = {}
   for _, field in ipairs(fields) do saved[field] = edit[field] end
+  saved.hunks = saved.hunks or {}
+  saved.origin.text = nil
+  edit.workspace.reviews[edit.order] = saved
+  edit.ns = api.nvim_create_namespace('')
+  return saved
+end
+
+function M.archive(edit)
+  if edit.workspace.closed then return end
+  if edit.plan and edit.plan.native then
+    if not edit.hunks and #edit.plan.native.operations == 0 then return end
+    return retain(edit)
+  end
+  if not edit.hunks or #edit.decisions == 0 then return end
+  local saved = retain(edit)
   if #saved.decisions ~= #saved.hunks then
     -- Cancellation drops only undecided proposals. Existing decisions
     -- remain reachable without bringing back any discarded edit.
@@ -20,7 +34,7 @@ function M.archive(edit)
   end
   for _, h in ipairs(saved.hunks) do h.variant = h.committed or h.variant end
   -- Release reconstruction, unused source snapshots and lookup state.
-  saved.plan.validation, saved.origin.text = nil, nil
+  saved.plan.validation = nil
   for _, t in ipairs(saved.plan.targets) do
     if t.kind ~= 'new' then t.text = nil end
     if t.created and t.buf and not api.nvim_buf_is_loaded(t.buf) then
@@ -30,13 +44,12 @@ function M.archive(edit)
       end
     end
   end
-  edit.workspace.reviews[edit.order] = saved
-  edit.ns = api.nvim_create_namespace('')
 end
 
 function M.clear(workspace, root)
   for order, review in pairs(workspace.reviews) do
     if not root or review.plan.root == root then
+      require('llmfe.native').release(review.plan.native)
       range.clear(review.ns)
       workspace.reviews[order] = nil
     end
@@ -48,6 +61,18 @@ end
 function M.written(workspace, buf, path)
   if api.nvim_buf_get_name(buf) ~= path then return end
   local function saved(group)
+    local native = group.plan and group.plan.native
+    if native then
+      local name = require('llmfe.scope').relative(group.plan.root, path)
+      local target = native.files[name]
+      if target and target.buf == buf then
+        target.written = true
+        for _, entry in ipairs(native.operations) do
+          if entry.ws and entry.op.path == name then entry.ws:written(name, buf) end
+        end
+      end
+      return
+    end
     local tx = group.plan and group.plan.transaction
     local file = tx and tx.files[path]
     if not file or file.target.buf ~= buf then return end
@@ -67,11 +92,12 @@ end
 function M.remove(workspace, order)
   local saved = workspace.reviews[order]
   if saved then
+    require('llmfe.native').release(saved.plan.native)
     range.clear(saved.ns)
     workspace.reviews[order] = nil
   end
   for _, edit in ipairs(workspace.edits) do
-    if edit.order == order and edit.reopened then edit:reset(true) end
+    if edit.order == order and (edit.reopened or edit.plan and edit.plan.native) then edit:reset(true) end
   end
 end
 
@@ -85,7 +111,9 @@ end
 function M.list(workspace, root)
   local groups, rows = {}, {}
   for _, edit in ipairs(workspace.edits) do
-    if edit.hunks and edit.plan.root == root then groups[#groups + 1] = edit end
+    if edit.plan and edit.plan.root == root and (edit.hunks or edit.plan.native) then
+      groups[#groups + 1] = edit
+    end
   end
   for _, saved in pairs(workspace.reviews) do
     if saved.plan.root == root then groups[#groups + 1] = saved end
@@ -95,7 +123,7 @@ function M.list(workspace, root)
     return a.order > b.order
   end)
   for _, group in ipairs(groups) do
-    for index, h in ipairs(group.hunks) do
+    for index, h in ipairs(group.hunks or {}) do
       local path = h.target.relative
       rows[#rows + 1] = {
         group = group, hunk = h, index = index,
@@ -103,11 +131,23 @@ function M.list(workspace, root)
       }
     end
   end
+  for _, group in ipairs(groups) do
+    local native = group.plan.native
+    if native then
+      for _, item in ipairs(native.operations) do
+        rows[#rows + 1] = { group = group, operation = item }
+      end
+    end
+  end
   return rows
 end
 
 function M.select(workspace, row)
   local group = row.group
+  if row.operation then
+    require('llmfe.native.disk').choose(workspace, row, true)
+    return true
+  end
   if not group.hunks or group.hunks[row.index] ~= row.hunk then return nil, 'stale' end
   local edit = group
   if not group.phase then
@@ -119,7 +159,7 @@ function M.select(workspace, row)
     edit.reopened = true
     edit.instruction = edit.plan.instruction
     edit.request_id = edit.plan.request_id
-  elseif group.phase ~= 'review' and group.phase ~= 'paused' then
+  elseif group.phase ~= 'review' and group.phase ~= 'paused' and not group.run then
     return nil, 'busy'
   end
   if workspace.front ~= edit then workspace.front:pause() end

@@ -199,7 +199,10 @@ end
 local function pointed(edit, buf, row, col, phase)
   -- The visible progress mark can move to a newly approved range, and
   -- always refers to a single line. Cancellation can still use the full range.
-  if phase == 'generating' then return edit.view.buf == buf and edit.view:progress_row() == row end
+  if phase == 'generating' then
+    local view = edit.run and edit.run.progress or edit.view
+    return view.buf == buf and view:progress_row() == row
+  end
   local retry = edit.retry
   if
     retry
@@ -226,7 +229,7 @@ function Workspace:at_cursor(phase)
     if
       edit.phase ~= 'draft'
       and (edit.phase ~= 'idle' or edit.outcome)
-      and (not phase or edit.phase == phase)
+      and (not phase or edit.phase == phase or phase == 'generating' and edit.run)
       and pointed(edit, buf, pos[1] - 1, pos[2], phase)
     then
       if edit == self.front then return edit end
@@ -311,6 +314,7 @@ end
 
 function Workspace:reset(all)
   local panel = self.panel
+  if self.disk_prompts then require('llmfe.native.disk').cancel(self, all) end
   local focused = panel and panel.buf == api.nvim_get_current_buf() and panel.owner
   inspector.close(self)
   if all then
@@ -394,6 +398,7 @@ function Workspace:close()
     if edit ~= front then edit:reset() end
   end
   front:reset()
+  require('llmfe.native.keys').clear(self)
   for _, edit in ipairs(self.edits) do edit.session:stop() end
   require('llmfe.project').forget()
   require('llmfe.verify').forget()

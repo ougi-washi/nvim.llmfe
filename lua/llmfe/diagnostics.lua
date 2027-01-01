@@ -220,7 +220,7 @@ function M.check(report, plan, config, phase)
   if #report.files == 0 or report.stale then return end
   local checked, problem = 0, nil
   for _, file in ipairs(report.files) do
-    file.syntax = syntax(file, out)
+    file.syntax = file.syntax or syntax(file, out)
     if file.syntax == 'failed' then problem = 'syntax' end
     if file.syntax ~= 'unavailable' then checked = checked + 1 end
   end

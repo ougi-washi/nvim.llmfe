@@ -83,6 +83,20 @@ end
 -- Virtual lines ignore 'wrap'. Split on display cells, keeping graphemes
 -- intact and expanding tabs relative to the code, not the sign column.
 local function wrap(rows, chunks, columns, gutter, sign, hl)
+  -- A minified file can be one very long line. Its wrapped ASCII rows
+  -- have constant width, so keep a single sliceable run until drawing.
+  if #chunks == 1 and #chunks[1][1] > columns and not chunks[1][1]:find('[^ -~]') then
+    local s, style = chunks[1][1], chunks[1][2]
+    rows[#rows + 1] = {
+      count = math.ceil(#s / columns),
+      render = function(offset)
+        local mark = offset == 0 and sign or '↳'
+        local start = offset * columns
+        return { { mark .. (' '):rep(gutter - width(mark)), hl }, { s:sub(start + 1, start + columns), style } }
+      end,
+    }
+    return
+  end
   local row, col, logical = nil, 0, 0
   local function start(marker)
     row = { { marker .. (' '):rep(gutter - width(marker)), hl } }
@@ -120,6 +134,26 @@ local function wrap(rows, chunks, columns, gutter, sign, hl)
       end
       if #chars > 0 then row[#row + 1] = { table.concat(chars), style } end
     end
+  end
+end
+
+-- Index logical screen rows without expanding long runs off-screen.
+function M.index(rows)
+  local total, ends = 0, {}
+  for i, row in ipairs(rows) do
+    total = total + (row.count or 1)
+    if total ~= i then ends[i] = total end
+  end
+  if total == #rows then return total, function(i) return rows[i] end end
+  return total, function(i)
+    local left, right = 1, #rows
+    while left < right do
+      local mid = math.floor((left + right) / 2)
+      if (ends[mid] or mid) >= i then right = mid else left = mid + 1 end
+    end
+    local row = rows[left]
+    if not row.render then return row end
+    return row.render(i - (ends[left - 1] or left - 1) - 1)
   end
 end
 
@@ -179,6 +213,51 @@ function M.layout(o, first, last, columns, gutter, overflow)
   return vim.list_extend(rows, added), overflow
 end
 
+local function fit(s, cells)
+  if cells <= 0 then return '' end
+  if width(s) <= cells then return s end
+  local lo, hi = 0, cells
+  while lo < hi do
+    local mid = math.ceil((lo + hi) / 2)
+    if width(vim.fn.strcharpart(s, 0, mid, true)) + width('…') <= cells then lo = mid
+    else hi = mid - 1 end
+  end
+  return vim.fn.strcharpart(s, 0, lo, true) .. '…'
+end
+M.fit = fit
+
+-- A noninteractive box made of virtual lines shares the diff's scroll
+-- position, including BOF, folded code and two windows on the same buffer.
+function M.explanation(info, columns, height, gutter)
+  if not info or height < 8 or columns < 12 then return {} end
+  local indent = columns >= 30 and math.min(gutter, math.floor(columns / 5)) or 0
+  local prefix = (' '):rep(indent)
+  local note = vim.fn.strtrans(info.note)
+  local proof = vim.fn.strtrans(info.proof)
+  local result = info.verified and '✓ verified' or info.pending and '…' or '?'
+  local cells = math.min(columns - indent - 4, math.max(28, width(note), width(proof) + width(result) + 6))
+  if cells < 16 and info.verified then result = '✓' end
+  note = fit(note, cells)
+  local evidence = proof == '?' and '' or '↳ ' .. M.trailing(proof, cells - width(result) - 3)
+  local line = ('─'):rep(cells + 2)
+  local function pad(text) return (' '):rep(math.max(0, cells - width(text))) end
+  local rows = {
+    { { prefix .. '│ ', 'FloatBorder' }, { note, 'Normal' }, { pad(note) .. ' │', 'FloatBorder' } },
+    { { prefix .. '│ ', 'FloatBorder' }, { evidence, 'Comment' }, { pad(evidence .. result), 'Normal' },
+      { result, info.verified and 'DiagnosticOk' or 'DiagnosticWarn' }, { ' │', 'FloatBorder' } },
+  }
+  if proof == '?' then
+    note = fit(note, cells - width(result) - 1)
+    rows = { { { prefix .. '│ ', 'FloatBorder' }, { note .. pad(note .. result), 'Normal' },
+      { result, info.pending and 'Comment' or 'DiagnosticWarn' }, { ' │', 'FloatBorder' } } }
+  end
+  if height >= 11 then
+    table.insert(rows, 1, { { prefix .. '╭' .. line .. '╮', 'FloatBorder' } })
+    rows[#rows + 1] = { { prefix .. '╰' .. line .. '╯', 'FloatBorder' } }
+  end
+  return rows
+end
+
 local function circled(n) return n <= 20 and vim.fn.nr2char(0x245f + n) or tostring(n) end
 
 function M.hint(o, page, pages, gutter, columns)
@@ -195,7 +274,7 @@ function M.hint(o, page, pages, gutter, columns)
     if o.decision ~= 'accepted' then add(o.key .. ' ↻', 'DiagnosticInfo') end
   else
     -- Reserve the decision keys first, even in an eight-cell split.
-    if o.decision == 'accepted' and columns >= width('↵ keep  ⌫ undo') then
+    if not o.explanation and o.decision == 'accepted' and columns >= width('↵ keep  ⌫ undo') then
       add(o.applied and '↵ keep' or o.readonly and '↵ 🔒' or '↵ ✓', 'Added')
       add(o.readonly and '⌫ 🔒' or '⌫ undo', o.readonly and 'DiagnosticWarn' or 'Removed')
     elseif o.approval and columns >= width('Enter allow  ⌫ stop') then
@@ -209,6 +288,8 @@ function M.hint(o, page, pages, gutter, columns)
       local sign, hl = M.decision(o.decision)
       add(sign, hl, 1)
     end
+    if o.extra then add('+', 'Special', 1) end
+    if o.conflict then add('!', 'DiagnosticWarn', 1) end
     if o.issue then add(o.issue, 'DiagnosticWarn', 1) end
     add(o.index .. '/' .. o.total, 'Title', 1)
     local before_page = #fields + 1
@@ -219,7 +300,7 @@ function M.hint(o, page, pages, gutter, columns)
     if o.variants > 1 then
       add('Tab ' .. circled(o.variant) .. '/' .. circled(o.variants), 'Special', before_page)
     end
-    if not o.approval then add(o.key .. ' ↻', 'DiagnosticInfo', before_page) end
+    if not o.approval then add(o.key .. (o.running and ' output' or ' ↻'), 'DiagnosticInfo', before_page) end
   end
   if o.actions.move and o.total > 1 then add('Alt↑↓', 'Special') end
   if o.actions.changes then add('Alt← list', 'Special') end

@@ -40,8 +40,14 @@ function Editor:reset(discard)
   end
   if self.activity then self.activity:finish('cancelled') end
   self.view:clear()
-  if not discard and not self.reopened then self:settle() end
-  self:cleanup_new()
+  local native = self.plan and self.plan.native
+  if native then
+    require('llmfe.native.questions').cancel(self)
+    if discard or self.workspace.closed then require('llmfe.native').release(native) end
+  else
+    if not discard and not self.reopened then self:settle() end
+    self:cleanup_new()
+  end
   targets.release(self.plan)
   if not discard then require('llmfe.changes').archive(self) end
   self.reopened, self.final_id = nil, nil
@@ -64,13 +70,20 @@ function Editor:flash(message, hl, duration)
 end
 
 function Editor:finish()
+  local native = self.plan.native
+  if native then require('llmfe.native.checks').final(self) end
+  local disk = native and self.phase == 'review' and self.workspace.front == self
+    and vim.iter(native.operations):any(function(entry) return not entry.decision and not entry.waiting end)
   local summary = {
     { '✓ ' .. self.applied, 'Added' },
     { '   ✗ ' .. (#self.decisions - self.applied), 'Removed' },
     { '   :LLMFEChanges', 'Comment' },
   }
-  local root = self.plan.root
+  local root, order = self.plan.root, self.order
   self:reset()
+  if disk then
+    return require('llmfe.inspector').open(self.workspace, 'changes', nil, { pending_disk = order })
+  end
   local issue = self.workspace.failure
   if issue and issue.root == root then
     return self:flash('! ' .. issue.reason .. '  :LLMFEReport', 'DiagnosticWarn', 3000)
@@ -121,7 +134,7 @@ end
 -- The user can visit a previously unopened target while a review is waiting.
 function Editor:anchor_pending()
   local h = self.hunks and self.hunks[self.index]
-  if h and not h.span and not self.issue then
+  if h and not self.plan.native and not h.span and not self.issue then
     local _, reason = targets.bind(self.plan, self.hunks, h, true)
     self.issue = reason
   end
@@ -250,6 +263,8 @@ function Editor:finalize_review(result)
 end
 
 function Editor:prepare(plan)
+  local native = require('llmfe.native')
+  if native.enabled(self.config) then return native.start(self, plan, self.origin) end
   self.plan = plan
   local project = require('llmfe.project').new(plan)
   self.cancel_io = function() project:stop() end
@@ -282,7 +297,7 @@ function Editor:resolve(instruction)
     if self.serial ~= serial then return end
     self.cancel_io = nil
     if err then return self:error(err) end
-    if plan.confirm then
+    if plan.confirm and not require('llmfe.native').enabled(self.config) then
       if self:background() then
         self.confirm = plan
         return self:pending()
@@ -329,6 +344,7 @@ function Editor:instruct(instruction, submit, default)
 end
 
 function Editor:revise(instruction)
+  if self.plan.native then return require('llmfe.native.review').refine(self, instruction) end
   local h = self.hunks[self.index]
   local span, stale, lines = targets.current(self.plan, h)
   if not span then return self:pending(stale) end
@@ -381,7 +397,8 @@ function Editor:invoke(instruction, explicit)
     return self:display(self.issue)
   end
   if self.phase == 'review' then
-    if self.stale and self.hunks[self.index].decision == 'accepted' then return self:display('stale') end
+    if self.run then return require('llmfe.inspector').open(self.workspace, 'history', self) end
+    if self.stale and not self.plan.native and self.hunks[self.index].decision == 'accepted' then return self:display('stale') end
     return self:instruct(instruction, Editor.revise)
   end
   local retry = self.retry

@@ -134,7 +134,15 @@ function M.report()
   local h = edit.phase == 'review' and edit.hunks and edit.hunks[edit.index]
   local live = edit.origin and edit.origin.root == root
   local variant = h and h.evidence[h.variant].report
-  return vim.deepcopy(live and (variant or edit.inspection) or editor.inspections[root] or {})
+  local result = vim.deepcopy(live and (variant or edit.inspection) or editor.inspections[root] or {})
+  -- Tab previews a version without changing the live buffer. Checks of
+  -- the visible text cannot certify the version being compared.
+  if live and h and edit.plan.native and (h.visible ~= h.variant or edit.stale) and result.verification then
+    result.verification = { status = 'stale', checks = {} }
+    for _, item in ipairs(result.requirements) do item.checks = {} end
+    if result.status == 'complete' then result.status = 'unverified' end
+  end
+  return result
 end
 
 function M.rollback()
@@ -169,7 +177,7 @@ function M.status()
   end
   local running, ready, compacting = 0, 0, false
   for _, item in ipairs(editor.edits) do
-    if item.phase == 'generating' then running = running + 1 end
+    if item.phase == 'generating' or item.run then running = running + 1 end
     if item.phase == 'review' or item.phase == 'paused' then ready = ready + 1 end
     if item.session.compacting then compacting = true end
   end
@@ -181,6 +189,9 @@ function M.status()
     index = edit.approval and edit.approval.index or edit.index,
     total = edit.approval and #edit.approval.items or edit.hunks and #edit.hunks or 0,
     decision = h and h.decision,
+    conflict = h and h.conflict,
+    extra = h and h.extra,
+    operations = edit.plan and edit.plan.native and #edit.plan.native.operations or 0,
     accepted = edit.applied or 0,
     rejected = edit.decisions and #edit.decisions - edit.applied or 0,
     activity = activity,

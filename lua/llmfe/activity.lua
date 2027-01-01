@@ -135,16 +135,38 @@ end
 
 function Activity:draw()
   local edit = self.edit
-  if edit.activity ~= self or edit.phase ~= 'generating' then return end
+  if edit.activity ~= self or not edit.run and edit.phase ~= 'generating' then return end
   local message = self:visible()
   if not message then return end
   local buf, row = edit:location()
   if self.anchor then
     local pos = require('llmfe.range').position(self.anchor)
-    if pos then buf, row = pos.buf, pos.row end
+    if pos then buf, row = pos.buf, math.min(pos.row, vim.api.nvim_buf_line_count(pos.buf) - 1) end
   end
-  edit.view:progress(buf, row, message, edit.workspace)
+  local view = edit.run and edit.run.progress or edit.view
+  view:progress(buf, row, message, edit.workspace, self.action)
   inspector.refresh(edit.workspace, self.log)
+end
+
+function Activity:native(actor, event)
+  if event.kind == 'message' then
+    self.log:public(event.text)
+    self.action = actor .. '  '
+    local shown
+    self.public, shown = latest(self.public or '', event.text)
+    if shown:find('%S') then self.message = actor .. '  ' .. vim.trim(shown) end
+  else
+    self.public = nil
+    self.action = actor .. '  ' .. event.action .. '  '
+    self.message = vim.trim(table.concat({ actor, event.action, event.detail or '' }, '  '))
+    self.log:event('› ', self.message)
+  end
+  if self.queued then return end
+  self.queued = true
+  vim.schedule(function()
+    self.queued = nil
+    self:draw()
+  end)
 end
 
 function Activity:stage(stage, query)

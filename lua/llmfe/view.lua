@@ -45,7 +45,11 @@ local function progress_layout(self, item, row)
     item.inline = win ~= -1 and vim.wo[win].signcolumn == 'no'
     local bytes = api.nvim_buf_get_offset(self.buf, row + 1) - api.nvim_buf_get_offset(self.buf, row)
     local cells = bytes > width * 4 and width or fn.strdisplaywidth(api.nvim_buf_get_lines(self.buf, row, row + 1, true)[1])
-    item.room = math.max(1, width - gutter - (item.inline and 4 or 2))
+    -- The first sign can open an automatic two-cell column on redraw.
+    -- Neovim also inserts one space before end-of-line virtual text.
+    local sign = win ~= -1 and vim.wo[win].signcolumn or ''
+    if sign:match('^auto') and gutter < 2 then gutter = gutter + 2 end
+    item.room = math.max(1, width - gutter - (item.inline and 5 or 3))
     item.free = item.room - cells
     item.last = nil
   end
@@ -62,7 +66,13 @@ local function progress_layout(self, item, row)
   space = space - fn.strdisplaywidth(hint)
   if space < #stamp + 8 then stamp = '' end
   item.stamp, item.hint = stamp, hint
-  item.label = text.trailing(item.message, math.max(1, space - #stamp))
+  local available = math.max(1, space - #stamp)
+  local head = item.action
+  if head and vim.startswith(item.message, head) and available >= fn.strdisplaywidth(head) + 4 then
+    item.label = head .. text.trailing(item.message:sub(#head + 1), available - fn.strdisplaywidth(head))
+  else
+    item.label = text.trailing(item.message, available)
+  end
 end
 
 local function draw_progress(self, row)
@@ -218,7 +228,7 @@ end
 
 local function mark(self, row, col, opts) api.nvim_buf_set_extmark(self.buf, self.ns, row, col, opts) end
 
-function View:progress(buf, row, message, workspace)
+function View:progress(buf, row, message, workspace, action)
   if not api.nvim_buf_is_loaded(buf) then return self:clear() end
   if not active[self] or self.buf ~= buf then
     self:clear()
@@ -231,7 +241,7 @@ function View:progress(buf, row, message, workspace)
       release = workspace and require('llmfe.goto_output').attach(workspace, buf),
     }
   end
-  active[self].message = message
+  active[self].message, active[self].action = message, action
   active[self].color = message:match('^%+ ') and 'Added' or message:match('^− ') and 'Removed' or 'DiagnosticInfo'
   draw_progress(self, row)
   if not timer then timer = fn.timer_start(90, animate, { ['repeat'] = -1 }) end
@@ -244,7 +254,7 @@ local function point(location)
   return buf, math.min(row, api.nvim_buf_line_count(buf) - 1)
 end
 
-function View:ready(origin, target, count, key, issue)
+function View:ready(origin, target, count, key, issue, busy)
   self:clear()
   local source, start = point(origin)
   local dest, row = point(target)
@@ -254,6 +264,7 @@ function View:ready(origin, target, count, key, issue)
   api.nvim__ns_set(self.ns, { wins = {} })
   line_color('LlmfeReady', 'DiagnosticOk', 0x55ce77, 22, 194)
   local function label(buf, line, message)
+    if busy and busy.buf == buf and busy.row == line then return end
     local chunks = { { '  ' .. message, 'DiagnosticOk' } }
     if issue then chunks[#chunks + 1] = { '   ! ' .. issue, 'DiagnosticWarn' } end
     chunks[#chunks + 1] = { '   ' .. (key or ':LLMFE'), 'DiagnosticOk' }
@@ -377,8 +388,8 @@ local function draw(self, page)
   api.nvim_buf_clear_namespace(self.buf, self.ns, 0, -1)
   local first, last, lines = nil, nil, {}
   local from = (page - 1) * self.capacity + 1
-  for i = from, math.min(#self.rows, from + self.capacity - 1) do
-    local item = self.rows[i]
+  for i = from, math.min(self.size, from + self.capacity - 1) do
+    local item = self.rows(i)
     if item.row then
       first, last = first or item.row, item.row
       if fn.foldclosed(item.row + 1) ~= -1 then reveal(item.row, 0) end
@@ -391,9 +402,18 @@ local function draw(self, page)
   -- A revisited acceptance has the new lines in the real buffer. Show
   -- the old text above them and keep the controls beneath the change.
   local leading = 0
-  if first and (o.applied or o.approval) and #lines > 0 then
-    mark(self, first, 0, { virt_lines = lines, virt_lines_above = true, virt_lines_leftcol = true })
-    leading, lines = #lines, {}
+  local header = vim.list_extend({}, self.header)
+  if first then
+    if o.applied or o.approval then
+      vim.list_extend(header, lines)
+      lines = {}
+    end
+    if #header > 0 then
+      mark(self, first, 0, { virt_lines = header, virt_lines_above = true, virt_lines_leftcol = true })
+      leading = #header
+    end
+  elseif #header > 0 then
+    lines = vim.list_extend(header, lines)
   end
   local virtual = o.applied and not first or #o.old == 0 and not o.applied
   local above = self.small or self.overflow or (virtual and o.row <= limit)
@@ -472,7 +492,8 @@ function View:show(o)
     -- A large 'scrolloff' can push virtual rows past BOF/EOF entirely.
     if vim.wo.scrolloff > math.floor((self.height - 3) / 2) then temporarily(self, 'scrolloff', 2) end
     self.margin = math.max(2, vim.wo.scrolloff)
-    self.capacity = math.max(1, self.height - self.margin - 3)
+    self.header = text.explanation(o.explanation, self.width, self.height, self.gutter)
+    self.capacity = math.max(1, self.height - self.margin - 3 - #self.header)
     self.rows, self.overflow, self.extra = {}, false, 0
     local columns = self.width - self.gutter
     self.small = self.height < 5 or self.width < 8 or columns < 2
@@ -488,7 +509,7 @@ function View:show(o)
       self.rows, self.overflow =
         text.layout(o, self.first, self.last, columns, self.gutter, self.extra >= self.capacity)
       if self.overflow and #o.old > 0 then self.extra = 0 end
-      self.capacity = self.capacity - self.extra
+      self.capacity = math.max(1, self.capacity - self.extra)
     end
     -- Wrapped context above the anchor can consume the entire viewport.
     if vim.wo.wrap then
@@ -499,7 +520,8 @@ function View:show(o)
         end
       end
     end
-    self.pages = math.max(1, math.ceil(#self.rows / self.capacity))
+    self.size, self.rows = text.index(self.rows)
+    self.pages = math.max(1, math.ceil(self.size / self.capacity))
     draw(self, 1)
     controls(self)
   end)

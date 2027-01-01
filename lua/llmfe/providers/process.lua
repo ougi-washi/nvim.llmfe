@@ -44,19 +44,30 @@ end
 function M.spawn(argv, opts)
   opts = opts or {}
   if type(argv) ~= 'table' or type(argv[1]) ~= 'string' then return nil, 'command' end
-  local child, stopped, failed
+  local child, stopped, failed, exited
+  -- Native agent tools can leave subprocesses holding pipes or writing
+  -- files after their parent exits. Give each such agent its own group.
+  local group = opts.group and vim.fn.has('unix') == 1
   local pieces = {}
   local proc = {}
+
+  local function signal(sig)
+    if group and child and child.pid and child.pid > 1 then
+      local ok, sent = pcall(vim.uv.kill, -child.pid, sig)
+      if ok and sent then return end
+    end
+    if child and not child:is_closing() then pcall(child.kill, child, sig) end
+  end
 
   function proc:alive() return not stopped and child ~= nil and not child:is_closing() end
 
   function proc:stop()
     if stopped then return end
     stopped = true
-    if child and not child:is_closing() then
-      pcall(child.kill, child, 15)
+    if child and (group or not child:is_closing()) then
+      signal(15)
       vim.defer_fn(function()
-        if not child:is_closing() then pcall(child.kill, child, 9) end
+        if not exited and (group or not child:is_closing()) then signal(9) end
       end, 750)
     end
   end
@@ -112,6 +123,7 @@ function M.spawn(argv, opts)
     argv,
     {
       cwd = opts.cwd,
+      detach = group,
       env = vim.tbl_extend('force', env, opts.env or {}),
       clear_env = true,
       stdin = true,
@@ -119,7 +131,8 @@ function M.spawn(argv, opts)
       stderr = false,
     },
     vim.schedule_wrap(function(result)
-      stopped = true
+      if group then signal(9) end
+      stopped, exited = true, true
       if opts.on_exit then opts.on_exit(result.code) end
     end)
   )

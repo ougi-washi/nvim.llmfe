@@ -1,8 +1,17 @@
 # Verification
 
+These settings authorize the separate local verification runner. Native Codex
+and OpenCode can also run commands under their own permission policy in the
+private workspace. Only a matching, explicitly mapped verifier result can
+mark a reviewed change as verified.
+
+Native changes remain visible while checks run. A required regression is
+sent back to the editing agent. Failed or incomplete checks stay in
+`:LLMFEReport`. Isolated providers wait for required checks before preview.
+
 ```text
-default     discover entry points · execute nothing
-opt-in      live baseline → proposed files → checks → inline review
+default     verifier discovers entry points · executes nothing
+opt-in      live baseline → proposed files → checks
 after ↵     accepted files → recheck · partial decisions included
 inspect     :LLMFEReport    :lua =require("llmfe").report().verification
 ```
@@ -34,7 +43,7 @@ require("llmfe").setup({
 | `name` · `command` | Unique name · fixed argv · up to 32 checks |
 | `paths` · `symbols` | Any matching changed or referenced path, or matching symbol · empty or omitted filters → all changes |
 | `depends_on` | Named prerequisites must pass, even outside their own path filters · fresh filesystem per invocation |
-| `required` | Default `true` · unresolved required failure blocks preview |
+| `required` | Default `true` · unresolved failure blocks isolated preview and native verification |
 | `timeout` | Per-check override · 1–600000 ms |
 | `toolchain` | Extra required executable names in `/usr/bin` · included in cache identity |
 | `cache` | Default `true` · successful runs only · snapshot + command + cases + mode + timeout + tools + prerequisite chain |
@@ -59,6 +68,12 @@ require("llmfe").setup({
 ```
 
 ## Cases and coverage
+
+For native tasks each changed hunk supplies one criterion. Its `target` is the
+project-relative file, `condition` is `path:line`, and `requirement` is the task.
+A trusted `cases` callback should map only the criteria exercised by the test.
+Changing files, choosing an earlier version or keeping a subset requires a
+fresh check of the resulting text.
 
 | `cases` | Harness input |
 |---|---|
