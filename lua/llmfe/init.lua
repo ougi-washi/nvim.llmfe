@@ -78,7 +78,7 @@ function M.setup(options)
   editor = require('llmfe.workspace').new(opts)
   if key and key ~= '' and vim.fn.mapcheck(key, 'n') == '' and vim.fn.mapcheck(key, 'x') == '' then
     mapping = key
-    callback = function() editor:invoke() end
+    callback = function() editor:invoke(nil, nil, 'key') end
     vim.keymap.set({ 'n', 'x' }, key, callback, { silent = true, desc = 'LLMFE · edit / revise / resume' })
   else
     opts.key_hint = ':LLMFE'
@@ -97,7 +97,7 @@ function M.setup(options)
     local span = cmd.range > 0 and { cmd.line1, cmd.line2, visual = visual } or nil
     visual = nil
     if cmd.bang then return editor:reset(cmd.args == 'all') end
-    editor:invoke(cmd.args ~= '' and cmd.args or nil, span, true)
+    editor:invoke(cmd.args ~= '' and cmd.args or nil, span, 'command')
   end, { bang = true, range = true, nargs = '*', desc = 'Inline edit' })
   vim.api.nvim_create_user_command(
     'LLMFEForget',

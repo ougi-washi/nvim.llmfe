@@ -11,7 +11,10 @@ Native mode requires Neovim 0.12+, Linux user namespaces, `/usr/bin/bwrap` and a
 {
   "ougi-washi/nvim.llmfe",
   main = "llmfe",
-  opts = { provider = "codex" }, -- or "opencode"
+  opts = {
+    provider = "codex", -- or "opencode"
+    memory = { instructions = { "Only add comments when asked." } },
+  },
 }
 ```
 
@@ -26,17 +29,20 @@ Native mode requires Neovim 0.12+, Linux user namespaces, `/usr/bin/bwrap` and a
 ## Controls
 
 `<leader>a` is `\a` by default. Examples use `,a` for a comma leader.
+Press `,a` anywhere in the project to resume a request. A selection always starts a new one.
 
 | Where | Key | Action |
 |---|---|---|
 | Empty prompt | ↑ | Recall a prompt or draft, then browse with ↑ / ↓ |
 | Prompt | Ctrl-J | Insert a newline |
-| Running line or native error | `,a` | Open this request's output |
+| Several requests | `,a` | Pick one, or use a marked line to go straight to it |
+| Requests | ↑ / ↓ · Enter | Choose a request or **+ New prompt** |
+| Requests or Output | `i` | New prompt at your original cursor |
 | Output showing `↵ retry` | Enter | Restore the prompt without sending |
 | Waiting change ◆ | `,a` | Jump to the diff |
 | Focused diff | ↑ / ↓ | Previous / next edit across files |
-| Diff or panel | ← / → | Changes / Output and evidence |
-| Panel | ↑ / ↓ · Tab | Move through rows · switch panels |
+| Diff, Changes or Output | ← / → | Changes / Output and evidence |
+| Changes or Output | ↑ / ↓ · Tab | Move through rows · switch panels |
 | Changes | Enter | Jump to the selected edit |
 | Focused edit after completion | `,a` / Tab | Refine / compare versions |
 | Prompt or panel | Esc | Close and return to the source or diff |

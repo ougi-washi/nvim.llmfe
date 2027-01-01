@@ -9,7 +9,14 @@ local function append(t, value)
   end
 end
 
-function M.task(run, config)
+function M.prefix(memory)
+  local parts = {}
+  append(parts, memory.instructions)
+  append(parts, memory.conventions)
+  return #parts > 0 and table.concat(parts, '\n') .. '\n\n' or ''
+end
+
+function M.task(run)
   local focus = run.location
   local location = focus.path .. ':' .. (focus.row + 1)
   if run.selected then
@@ -25,8 +32,6 @@ function M.task(run, config)
   if run.create then append(parts, 'Create ' .. run.create) end
   if #run.include > 0 then append(parts, 'Targets ' .. table.concat(run.include, ', ')) end
   if #run.references > 0 then append(parts, 'Read only ' .. table.concat(run.references, ', ')) end
-  append(parts, config.memory.instructions)
-  append(parts, config.memory.conventions)
   return table.concat(parts, '\n')
 end
 

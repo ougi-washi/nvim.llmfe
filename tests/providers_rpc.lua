@@ -254,6 +254,7 @@ do
     if raw:match('GET /test/models ') then return reply({ data = { { id = 'test' } } }) end
     local payload = vim.json.decode(raw:match('\r\n\r\n(.*)$'))
     assert(payload.stream == true)
+    assert(payload.messages[1].role == 'system' and payload.messages[1].content == 'json')
     if scenario == 'json' then
       return reply({ choices = { { finish_reason = 'stop', message = { content = 'answer' } } } })
     end

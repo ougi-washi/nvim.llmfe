@@ -22,6 +22,58 @@ local function owner_for(panel)
   if owner and owner.serial == panel.serial then return owner end
 end
 
+local function request_for(row)
+  if row.edit and row.edit.order == row.order then return row.edit end
+end
+
+function M.selected_request(panel)
+  if panel and panel.kind == 'requests' and panel.buf == api.nvim_get_current_buf() then
+    return request_for(panel.rows[api.nvim_win_get_cursor(0)[1]])
+  end
+end
+
+local function request_rows(root, edits)
+  local rows = {}
+  local label = require('llmfe.transcript').label
+  for _, edit in ipairs(edits) do
+    local origin = edit.origin or edit.outcome
+    local path = require('llmfe.scope').relative(root, origin.path) or '[buffer]'
+    local pos = require('llmfe.range').position(origin.span)
+    local line = pos and math.min(pos.row + 1, api.nvim_buf_line_count(pos.buf))
+      or (origin.span and origin.span.row or origin.row) + 1
+    local task = edit.instruction or edit.retry and edit.retry.instruction or ''
+    rows[#rows + 1] = {
+      edit = edit, order = edit.order, log = edit:output(),
+      address = fn.strtrans(label(path)) .. ':' .. line,
+      task = fn.strtrans(label(task)),
+    }
+  end
+  rows[#rows + 1] = { new = true }
+  return rows
+end
+
+local function request_lines(panel, width)
+  local lines, styles = {}, {}
+  for i, row in ipairs(panel.rows) do
+    if row.new then
+      lines[i] = ' +  New prompt'
+      styles[i] = { { 'Added', 1, #lines[i] } }
+    else
+      local edit = request_for(row)
+      local icon, color = '∅', 'Comment'
+      if edit then
+        if edit.issue then icon, color = '!', 'DiagnosticWarn'
+        elseif edit.phase == 'paused' and not edit.run then icon, color = '◆', 'DiagnosticOk'
+        else icon, color = '⠹', 'DiagnosticInfo' end
+      end
+      local lead = ' ' .. icon .. '  ' .. text.trailing(row.address, math.floor(width * 0.45))
+      lines[i] = lead .. '  ' .. clip(row.task, width - fn.strdisplaywidth(lead) - 2)
+      styles[i] = { { color, 1, 1 + #icon }, { 'Directory', #icon + 3, #lead } }
+    end
+  end
+  return lines, styles, 1
+end
+
 local function output_action(owner)
   if not owner then return end
   if owner:failed_request() then return 'retry' end
@@ -142,21 +194,26 @@ end
 local function render(panel, refresh)
   local buf, win = panel.buf, panel.win
   if win and not owns_window(panel) then return end
-  local history = panel.kind == 'history'
+  local history, picker = panel.kind == 'history', panel.kind == 'requests'
   local cursor = refresh and api.nvim_win_get_cursor(win)
   local previous = not history and (cursor and panel.rows[cursor[1]] or panel.selected)
   local reading = history and (cursor and reading_at(buf, cursor) or not cursor and panel.reading)
   local width = math.max(1, math.min(vim.o.columns - 4, math.max(60, math.floor(vim.o.columns * 0.86))))
   local lines, styles, selected, offset
   if history then lines, styles, selected, offset = history_lines(panel, refresh)
+  elseif picker then
+    width = math.min(width, 72)
+    lines, styles, selected = request_lines(panel, width)
   else lines, styles, selected = change_lines(panel, width) end
   offset = offset or 0
   if offset + #lines == 0 then lines[1] = ' ∅' end
   local total = offset + #lines
   local height = math.max(1, math.min(vim.o.lines - 4, math.floor(vim.o.lines * 0.7), total))
   local title = history and ' Output ' or ' Changes '
-  local footer = history and ' ← list   Esc ' or ' ↵ jump   → output   Esc '
-  if not history and panel.disk then
+  local footer = history and ' ← list   i new   Esc ' or ' ↵ jump   → output   Esc '
+  if picker then
+    title, footer = ' Requests ', ' ↵ open   i new   Esc '
+  elseif not history and panel.disk then
     local action = panel.rows[1].operation and ' ↵ confirm' or ' ↵ jump / confirm'
     footer = action .. '   ⌫ ✗' .. (width >= 40 and '   → output' or '') .. '   Esc '
   end
@@ -185,7 +242,9 @@ local function render(panel, refresh)
     vim.wo[win].scrolloff, vim.wo[win].smoothscroll = 1, true
     vim.wo[win].foldenable, vim.wo[win].conceallevel = false, 0
   end
-  if previous then
+  if picker and cursor then
+    selected = cursor[1]
+  elseif previous then
     for i, entry in ipairs(panel.rows) do
       if entry.hunk and entry.hunk == previous.hunk or entry.operation and entry.operation == previous.operation then
         selected = i
@@ -253,7 +312,7 @@ function M.open(workspace, kind, owner, opts)
     if panel.kind == kind then return end
     local cursor = api.nvim_win_get_cursor(panel.win)
     if panel.kind == 'changes' then panel.selected = panel.rows[cursor[1]]
-    else panel.reading = reading_at(panel.buf, cursor) end
+    elseif panel.kind == 'history' then panel.reading = reading_at(panel.buf, cursor) end
     panel.kind = kind
     return render(panel)
   end
@@ -270,6 +329,8 @@ function M.open(workspace, kind, owner, opts)
     panel.owner, panel.serial, panel.focus = owner, owner.serial, owner:output()
   elseif opts then
     panel.pending_disk = opts.pending_disk
+    if opts.requests then panel.rows = request_rows(root, opts.requests) end
+    panel.focus = opts.log
     if opts.hunk then
       panel.evidence = opts.hunk
       panel.focus = opts.hunk.evidence[opts.hunk.variant].log
@@ -294,8 +355,14 @@ function M.open(workspace, kind, owner, opts)
     end, { buf = buf, nowait = true, silent = true })
   end
   local function close() M.close(workspace, true) end
+  local function new_prompt()
+    M.close(workspace)
+    if api.nvim_get_current_win() == panel.parent and api.nvim_get_current_buf() == panel.source then
+      workspace:new_prompt()
+    end
+  end
   local function switch(kind)
-    if kind == panel.kind then return end
+    if kind == panel.kind or panel.kind == 'requests' then return end
     -- A live request or retry stays pinned. Otherwise, show evidence for
     -- the row the user picked, even if they started on another edit.
     if kind == 'history' and not panel.owner then
@@ -310,6 +377,9 @@ function M.open(workspace, kind, owner, opts)
     M.open(workspace, kind, panel.owner, panel.evidence)
   end
   bind('q', close)
+  bind('i', function()
+    if panel.kind == 'requests' or panel.kind == 'history' then new_prompt() end
+  end)
   vim.keymap.set('n', 'G', function()
     return panel.kind == 'history' and vim.v.count == 0 and 'G$' or 'G'
   end, { buf = buf, expr = true, silent = true })
@@ -325,6 +395,15 @@ function M.open(workspace, kind, owner, opts)
     if row and row.operation then require('llmfe.native.disk').choose(workspace, row, false) end
   end)
   bind('<CR>', function()
+    if panel.kind == 'requests' then
+      local row = panel.rows[api.nvim_win_get_cursor(panel.win)[1]]
+      if row.new then return new_prompt() end
+      M.close(workspace)
+      local edit = request_for(row)
+      if edit then return workspace:open_request(edit) end
+      if row.log then M.open(workspace, 'history', nil, { log = row.log }) end
+      return
+    end
     if panel.kind == 'history' then
       local owner = owner_for(panel)
       local action = output_action(owner)

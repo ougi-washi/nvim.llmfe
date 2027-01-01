@@ -32,6 +32,16 @@ local function switch(buf)
   return false
 end
 
+function M:focus_origin(origin)
+  local serial, buf = self.serial, origin.buf
+  if not api.nvim_buf_is_loaded(buf) or api.nvim_buf_get_name(buf) ~= origin.path
+      or scope.root(buf, self.config) ~= origin.root or not switch(buf) or self.serial ~= serial then return end
+  local span = range.position(origin.span)
+  if not span then return end
+  api.nvim_win_set_cursor(0, { math.min(span.row + 1, api.nvim_buf_line_count(buf)), span.col })
+  return true
+end
+
 function M:pause()
   if self.phase == 'generating' then
     self.away = true

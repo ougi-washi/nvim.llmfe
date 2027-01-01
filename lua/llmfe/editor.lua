@@ -112,7 +112,7 @@ end
 
 -- Keep off-screen outcomes discoverable after releasing the job and targets.
 function Editor:result(err, log)
-  local origin, instruction = self.origin, self.instruction
+  local origin, instruction, order = self.origin, self.instruction, self.order
   local report = err and log and (self.inspection or { error = err })
   -- Archiving pending disk operations releases the original selection text.
   if report and origin then origin = vim.tbl_extend('force', {}, origin) end
@@ -124,10 +124,11 @@ function Editor:result(err, log)
   self:reset()
   if err then self.phase, self.issue = 'error', err end
   if err and origin and instruction then
+    self.order = order
     self.retry = { origin = origin, instruction = instruction, focus = self.focus, log = log }
     -- Release the run, but keep its exact selection and its open Output
     -- window attached to the failed request until dismissal or resubmission.
-    if log and live then origin.span = range.track(live, self.ns) end
+    if live then origin.span = range.track(live, self.ns) end
     if log and pinned then panel.serial = self.serial end
   end
   local key = log and vim.fn.keytrans(vim.keycode(self.config.key_hint))
@@ -418,7 +419,9 @@ function Editor:retry_prompt()
     return
   end
   local origin = retry.origin
-  if api.nvim_get_current_buf() ~= origin.buf then return end
+  if not self:focus_origin(origin) then
+    return api.nvim_echo({ { '! source unavailable', 'DiagnosticWarn' } }, false, {})
+  end
   if self.workspace.front ~= self then self.workspace.front:pause() end
   self.workspace.front, self.origin = self, origin
   self:instruct(nil, function(edit, answer)

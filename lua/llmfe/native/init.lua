@@ -167,7 +167,8 @@ end
 function Run:turn(prompt, reviewer, done)
   if self.cancelled then return end
   local started, metrics = report.now(), self.report.metrics
-  local request = { prompt = prompt }
+  local request = { prompt = self.prefix .. prompt }
+  if metrics.rounds == 0 then metrics.prompt_bytes = #request.prompt end
   local adapter = reviewer and self.reviewer or self.agent
   if not reviewer then request.session_id = self.session_id end
   metrics.rounds = metrics.rounds + 1
@@ -383,9 +384,7 @@ function Run:open(names)
     self.agent = self:adapter(false)
     self.report.metrics.preparation_ms = report.now() - self.started
     self.report.stage = 'editing'
-    local prompt = prompts.edit(self.task)
-    self.report.metrics.prompt_bytes = #prompt
-    self:edit_turn(prompt)
+    self:edit_turn(prompts.edit(self.task))
   end)
 end
 
@@ -419,7 +418,8 @@ function M.start(edit, plan, origin, focus)
   end
   local state = edit.plan.native
   if focus then checks.invalidate(edit) end
-  run.task = prompts.task(run, edit.config)
+  run.prefix = prompts.prefix(edit.config.memory)
+  run.task = prompts.task(run)
   -- This namespace also prevents resuming an isolated JSON conversation.
   run.policy = 'native-v1:' .. vim.fn.sha256(vim.json.encode(plan.exclude))
   run.record = edit.session:project(plan.root)

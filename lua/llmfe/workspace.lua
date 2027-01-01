@@ -222,7 +222,7 @@ local function pointed(edit, buf, row, col, phase)
   return (row > start or col >= span.col) and (row < last or col < span.end_col or insertion)
 end
 
-function Workspace:at_cursor(phase)
+function Workspace:at_cursor(phase, unique)
   local buf, pos = api.nvim_get_current_buf(), api.nvim_win_get_cursor(0)
   local best
   for _, edit in ipairs(self.edits) do
@@ -232,7 +232,8 @@ function Workspace:at_cursor(phase)
       and (not phase or edit.phase == phase or phase == 'generating' and edit.run)
       and pointed(edit, buf, pos[1] - 1, pos[2], phase)
     then
-      if edit == self.front then return edit end
+      if unique and best then return nil, true end
+      if not unique and edit == self.front then return edit end
       if not best or (edit.request_id or 0) > (best.request_id or 0) then best = edit end
     end
   end
@@ -243,29 +244,81 @@ function Workspace:running_at_cursor()
   return self:at_cursor('generating')
 end
 
-function Workspace:output_at_cursor(command)
-  local edit = not command and self:running_at_cursor() or self:at_cursor('error')
+function Workspace:output_at_cursor(command, unique)
+  local edit, multiple
+  if not command then edit, multiple = self:at_cursor('generating', unique) end
+  if not edit and not multiple then edit, multiple = self:at_cursor('error', unique) end
+  if multiple then return self:project_requests(true) end
   if not edit or not edit:output() then return end
   inspector.open(self, 'history', edit)
   return self.panel and self.panel.owner == edit
 end
 
+function Workspace:open_request(edit)
+  if edit.phase == 'paused' and not edit.run then
+    self:jump(edit)
+    if edit.phase ~= 'paused' then return end
+  elseif edit:output() then
+    return inspector.open(self, 'history', edit)
+  elseif edit.retry then
+    edit:retry_prompt()
+    if edit.phase ~= 'error' then return end
+  end
+  self:project_requests(true)
+end
+
+function Workspace:project_requests(pick)
+  if vim.bo.buftype ~= '' then return end
+  local root = self:root()
+  if not root then return end
+  local requests = {}
+  for _, edit in ipairs(self.edits) do
+    local origin = edit.origin or edit.outcome
+    if origin and origin.root == root and (edit.phase == 'paused' or edit.phase == 'generating'
+        or edit.phase == 'error' and edit.retry) then
+      requests[#requests + 1] = edit
+    end
+  end
+  if #requests == 0 then return end
+  if #requests == 1 and not pick then
+    self:open_request(requests[1])
+  else
+    table.sort(requests, function(a, b) return a.order < b.order end)
+    inspector.open(self, 'requests', nil, { requests = requests })
+  end
+  return true
+end
+
+function Workspace:new_prompt()
+  if self.front.phase == 'switching' or self.front.phase == 'prompt' then return end
+  self.front:pause()
+  self.front = self:available()
+  self.front:invoke()
+end
+
 function Workspace:current()
   local panel = self.panel
+  local selected = inspector.selected_request(panel)
+  if selected then return selected end
   if panel and panel.owner and panel.buf == api.nvim_get_current_buf() and panel.owner.serial == panel.serial then
     return panel.owner
   end
   if self.front.phase == 'review' or self.front.phase == 'prompt' then return self.front end
   local near = self:running_at_cursor() or self:at_cursor()
   if near then return near end
-  if self.front.phase ~= 'idle' then return self.front end
+  if #self.edits == 1 then return self.front end
+  local fallback, root = nil, self:root()
   for _, edit in ipairs(self.edits) do
-    if edit.phase ~= 'idle' and edit.phase ~= 'draft' then return edit end
+    if edit.phase ~= 'idle' and edit.phase ~= 'draft' then
+      local origin = edit.origin or edit.outcome
+      if origin and origin.root == root and (edit == self.front or not fallback) then fallback = edit end
+    end
   end
-  return self.front
+  return fallback or self.front
 end
 
-function Workspace:invoke(instruction, explicit, command)
+function Workspace:invoke(instruction, explicit, source)
+  local command = source == 'command'
   if self.panel then
     if not instruction and not explicit and not command and self.panel.buf == api.nvim_get_current_buf()
         and vim.fn.mode() == 'n' then inspector.close(self, true) end
@@ -287,26 +340,20 @@ function Workspace:invoke(instruction, explicit, command)
   if plain and not instruction then
     -- A waiting diff can overlap the progress hint. :LLMFE still jumps
     -- to that diff, while the hinted shortcut follows the running job.
-    if self:output_at_cursor(command) then return end
-    edit = self:at_cursor('paused')
+    local shortcut = source == 'key'
+    if self:output_at_cursor(command, shortcut) then return end
+    local multiple
+    edit, multiple = self:at_cursor('paused', shortcut)
+    if multiple then return self:project_requests(true) end
     -- A manual edit can move a selected hunk while its preview is active.
-    if not edit and front.phase == 'paused' and front.origin.selected and front.focus then
+    if not edit and not shortcut and front.phase == 'paused' and front.origin.selected and front.focus then
       local pos = api.nvim_win_get_cursor(0)
       if front.focus[2] == api.nvim_get_current_buf() and front.focus[3] == pos[1] - 1 then edit = front end
     end
-    -- A fresh empty window can resume the last background result.
-    if
-      not edit
-      and front.phase == 'paused'
-      and api.nvim_buf_get_name(0) == ''
-      and not vim.bo.modified
-      and api.nvim_buf_line_count(0) == 1
-      and vim.fn.getline(1) == ''
-    then
-      edit = front
-    end
+    edit = edit or self:at_cursor('error', shortcut)
+    if not edit and shortcut and self:project_requests() then return end
   end
-  edit = edit or self:at_cursor('error') or self:available()
+  edit = edit or instruction and self:at_cursor('error') or self:available()
   if edit ~= front then front:pause() end
   self.front = edit
   edit:invoke(instruction, explicit)
@@ -315,7 +362,9 @@ end
 function Workspace:reset(all)
   local panel = self.panel
   if self.disk_prompts then require('llmfe.native.disk').cancel(self, all) end
-  local focused = panel and panel.buf == api.nvim_get_current_buf() and panel.owner
+  local picker = panel and panel.kind == 'requests' and panel.buf == api.nvim_get_current_buf()
+  local focused = inspector.selected_request(panel) or panel and panel.buf == api.nvim_get_current_buf() and panel.owner
+  local serial = picker and focused and focused.serial or panel and panel.serial
   inspector.close(self)
   if all then
     self:stop_checks()
@@ -328,8 +377,12 @@ function Workspace:reset(all)
     self.front:focus_changed()
     -- Closing the panel returns to a source that another job may share.
     -- Never redirect a targeted cancellation to a sibling or reused editor.
-    if focused and focused.serial ~= panel.serial then return end
+    if not focused and (picker or panel and panel.focus) then return end
+    if focused and focused.serial ~= serial then return end
     local current = focused or self:current()
+    local origin = current.origin or current.outcome
+    if not focused and origin and origin.root and origin.buf ~= api.nvim_get_current_buf()
+        and origin.root ~= self:root() then return end
     if current.phase == 'idle' then
       local root = require('llmfe.scope').root(api.nvim_get_current_buf(), self.config)
       local report = root and self.inspections[root]

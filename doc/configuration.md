@@ -6,9 +6,20 @@ Pass overrides to `setup` or lazy.nvim's `opts`. Unknown keys raise an error.
 require("llmfe").setup({
   provider = "opencode",
   key = "<leader>e",
-  memory = { conventions = { "Run tests with make test" } },
+  memory = {
+    instructions = {
+      "Only add comments when asked.",
+      "Run tests only in /tmp/.",
+      "Check runtime and memory costs.",
+    },
+  },
 })
 ```
+
+Put standing rules in `opts.memory.instructions` in your Lazy config.
+Plain text works. LLMFE sends it on every edit, refinement, correction and
+review. Prompt history stores what you typed. Provider permissions and
+sandbox settings control which commands can actually run.
 
 ## Providers
 
@@ -77,7 +88,7 @@ Use `:LLMFEReport` for findings and gaps. Press → in the diff for evidence.
 |---|---|---|
 | `memory.persist` | `true` | Save project prompts, drafts, output, decisions and session IDs under `stdpath("state")/llmfe/`. Set `false` for memory only. |
 | `memory.compact` | `"after_review"` | Compact supported isolated sessions after acceptance. Set `false` to skip. Native providers manage their own context. |
-| `memory.instructions` | `{}` | Extra instructions as a string or list of strings |
+| `memory.instructions` | `{}` | Rules for every LLMFE turn, as a multiline string or list of strings |
 | `memory.conventions` | `{}` | Project conventions as a string or list of strings |
 
 History can contain source code. `:LLMFEForget` clears local project records

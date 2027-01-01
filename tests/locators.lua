@@ -21,7 +21,7 @@ local function wait(f) assert(vim.wait(2000, f, 5), vim.inspect(llmfe.status()))
 local function phase(name) wait(function() return llmfe.status().phase == name end) end
 local function start(row, name)
   at(row)
-  feed(',a' .. name .. '<CR>')
+  feed((llmfe.status().running > 0 and ',ai' or ',a') .. name .. '<CR>')
   wait(function() return pending[name] end)
 end
 local function finish(name, row)

@@ -182,6 +182,7 @@ for line in sys.stdin:
     elif m["method"] == "session/prompt":
         assert not replaying
         prompt = m["params"]["prompt"][0]["text"]
+        assert prompt.startswith("project instruction λ\n" * 8000 + "end of instructions\n")
         history.write_text(prompt)
         if prompt.endswith("large"):
             before, after = payload.split("bye")

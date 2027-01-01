@@ -15,6 +15,7 @@ local function clean(text)
 end
 
 local function label(text) return (clean(text):gsub('\n', ' ')) end
+M.label = label
 
 local function add(rows, prefix, text)
   if not text or text == '' then return end
