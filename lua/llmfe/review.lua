@@ -6,6 +6,11 @@ local memory = require('llmfe.memory')
 local scope = require('llmfe.scope')
 local M = {}
 
+local function public_instruction(instruction)
+  if instruction and require('llmfe.project').sensitive(instruction) then return '[redacted]' end
+  return instruction
+end
+
 local function here()
   local pos = api.nvim_win_get_cursor(0)
   return api.nvim_get_current_win(), api.nvim_get_current_buf(), pos[1] - 1, pos[2]
@@ -33,6 +38,7 @@ function M:pause()
     return
   end
   if self.phase ~= 'review' then return end
+  if self.reopened then return self:reset() end
   self:pending(self.issue)
 end
 
@@ -52,19 +58,23 @@ end
 
 function M:wait_at_cursor()
   self.phase, self.away, self.focus = 'generating', false, { here() }
-  local buf, row = self:location()
-  self.view:progress(buf, row, 'generating')
+  self.activity:draw()
   self.workspace:started(self)
 end
 
 function M:display(issue)
+  local serial = self.serial
   self.phase, self.locator = 'switching', nil
   self.view:clear(true)
   local h = self.hunks[self.index]
   self:report(self.plan.root, h.evidence[h.variant].refs)
   local buf, reason = targets.bind(self.plan, self.hunks, h)
+  if self.serial ~= serial then return end
   if not buf then return self:pending(reason) end
-  if not switch(buf) then return self:pending('buffer') end
+  local switched = switch(buf)
+  -- BufRead and BufEnter hooks can cancel a review or start another one.
+  if self.serial ~= serial then return end
+  if not switched then return self:pending('buffer') end
   local span, stale = targets.current(self.plan, h)
   if not span then return self:pending(stale) end
   if not stale then
@@ -73,6 +83,7 @@ function M:display(issue)
   end
   self.phase, self.stale, self.issue = 'review', stale, issue
   local hint = issue or transaction.hint(self)
+  local applied = h.decision == 'accepted' and h.committed == h.variant
   self.view:show({
     win = api.nvim_get_current_win(),
     buf = buf,
@@ -81,7 +92,9 @@ function M:display(issue)
     col = span.col,
     end_col = span.end_col,
     linewise = span.linewise,
-    old = h.old,
+    old = applied and h.old or targets.expected(h),
+    applied = applied,
+    decision = h.decision,
     new = h.variants[h.variant],
     index = self.index,
     total = #self.hunks,
@@ -89,15 +102,19 @@ function M:display(issue)
     variants = #h.variants,
     pending = function(i)
       local other = self.hunks[i]
-      if other.target ~= h.target then return end
+      if other.target.path ~= h.target.path then return end
       local next_span = range.position(other.span)
-      return next_span and next_span.row
+      local row = next_span and next_span.row or other.offset + (other.target.span and other.target.span.row or 0)
+      return row, other.decision
     end,
     stale = stale,
     readonly = targets.locked(buf),
     key = self.config.key_hint,
     issue = hint and '! ' .. hint or nil,
     actions = {
+      move = function(delta) self:move(delta) end,
+      changes = function() self.workspace:inspect('changes') end,
+      history = function() self.workspace:inspect('history') end,
       accept = function() self:decide(true) end,
       reject = function() self:decide(false) end,
       cycle = function()
@@ -110,12 +127,42 @@ function M:display(issue)
   self.workspace:refresh()
 end
 
+function M:move(delta)
+  if self.phase ~= 'review' or not self.view:contains(here()) then return self:pause() end
+  self.index = (self.index - 1 + delta) % #self.hunks + 1
+  self:display()
+end
+
+-- Navigation never commits a choice. Only a decision advances to the
+-- next unresolved change, including ones skipped earlier in the file.
+local function advance(self)
+  for step = 1, #self.hunks - 1 do
+    local index = (self.index - 1 + step) % #self.hunks + 1
+    if not self.hunks[index].decision then
+      self.index = index
+      return self:display()
+    end
+  end
+  self:finish()
+end
+
 function M:decide(accept)
   if self.phase ~= 'review' then return end
   if not self.view:contains(here()) then return self:pause() end
   local h = self.hunks[self.index]
+  local previous = h.slot and self.decisions[h.slot]
+  if previous and previous.accepted == accept and h.committed == h.variant then return advance(self) end
   local ok, err = transaction.decide(self, accept)
   if not ok then return self:display(err ~= 'readonly' and err or nil) end
+  if self.reopened then
+    self.workspace:stop_checks(self.plan.root, self.final_id)
+    -- Evidence belongs to the checked group. Even untouched siblings now
+    -- belong to a different result, including in local decision memory.
+    for _, record in ipairs(self.decisions) do
+      if record.context then record.context.verified = {} end
+    end
+    self.reopened = nil
+  end
   local before = table.concat(h.old, '\n')
   local proposed = table.concat(h.variants[h.variant], '\n')
   local original, current = transaction.fingerprints(self, h)
@@ -126,7 +173,7 @@ function M:decide(accept)
   self.plan.instruction_hash = self.plan.instruction_hash or vim.fn.sha256(self.plan.instruction)
   local choice = {
     path = h.target.relative,
-    instruction = self.plan.instruction,
+    instruction = public_instruction(self.plan.instruction),
     instruction_hash = self.plan.instruction_hash,
     selection = not self.config.discovery and memory.selection(h.target) or nil,
     new_file = h.target.kind == 'new' or nil,
@@ -137,30 +184,30 @@ function M:decide(accept)
     fingerprint = current or original,
     before = before,
     after = proposed,
-    refinement = evidence.refinement,
+    refinement = public_instruction(evidence.refinement),
     references = evidence.locations,
   }
-  self.decisions[#self.decisions + 1] = choice
-  self.session:record(self.origin.root, choice)
+  h.slot = h.slot or #self.decisions + 1
+  self.decisions[h.slot] = choice
+  self.session:record(self.origin.root, choice, previous)
+  if previous and previous.accepted then self.applied = self.applied - 1 end
   if accept then self.applied = self.applied + 1 end
-  self.index = self.index + 1
-  if self.index <= #self.hunks then return self:display() end
-  self:finish()
+  advance(self)
 end
 
 function M:settle()
   if not self.decisions or #self.decisions == 0 then return end
   local result, rollback = transaction.finish(self)
   local rules = {}
-  for i, record in ipairs(self.decisions) do
-    local h = self.hunks[i]
+  for _, h in ipairs(self.hunks) do
+    local record = h.slot and self.decisions[h.slot]
     local t = h.target
-    if t.buf and api.nvim_buf_is_loaded(t.buf) and api.nvim_buf_get_name(t.buf) == t.path then
-      local position = h.applied and range.position(h.applied)
+    if record and t.buf and api.nvim_buf_is_loaded(t.buf) and api.nvim_buf_get_name(t.buf) == t.path then
+      local position = record.accepted and range.position(h.span)
       if position and (t.path == '' or scope.allowed(self.plan.root, t.path, self.plan.exclude,
           t.kind == 'new' or t.bind_absent) and not scope.ignored(self.plan.root, t.relative, rules, false, true)) then
         local ok, current = pcall(range.read, position)
-        if ok and not vim.deep_equal(current, h.variants[h.variant]) then
+        if ok and not vim.deep_equal(current, targets.expected(h)) then
           local live = table.concat(current, '\n')
           if scope.is_text(live) and not require('llmfe.project').sensitive(live) then
             record.live = live

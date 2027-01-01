@@ -40,8 +40,14 @@ for _, kind in ipairs({ 'pi', 'claude', 'acp' }) do
   a.start(config)
   local function run(i, prompt)
     local finished, err, result, sid
+    local parts, comments = {}, {}
+    local function observe(text, kind)
+      if finished or vim.in_fast_event() then error('late stream event') end
+      local dest = kind == 'commentary' and comments or parts
+      dest[#dest + 1] = text
+    end
     a.request(
-      { id = i, system = system, schema = { type = 'object' }, prompt = prompt or '{}' },
+      { id = i, system = system, schema = { type = 'object' }, prompt = prompt or '{}', on_output = observe },
       function(problem, out, session)
         finished, err, result, sid = true, problem, out, session
       end
@@ -50,6 +56,8 @@ for _, kind in ipairs({ 'pi', 'claude', 'acp' }) do
     assert(not err, kind .. ' ' .. tostring(err))
     if kind ~= 'acp' then assert(prompt_path and vim.uv.fs_lstat(prompt_path)) end
     if type(result) == 'string' then result = vim.json.decode(result) end
+    assert(#parts >= 2 and vim.deep_equal(vim.json.decode(table.concat(parts)), result), kind)
+    assert(table.concat(comments) == (kind == 'claude' and 'progress' or ''))
     assert(sid == 'bbbbbbbb-1234-1234-1234-bbbbbbbbbbbb')
     if prompt == 'large' then
       assert(result.edits[1].after == ('x'):rep(16 * 1024 * 1024) .. 'bye')
@@ -62,14 +70,16 @@ for _, kind in ipairs({ 'pi', 'claude', 'acp' }) do
   local sid = run(1)
   run(2, kind == 'acp' and 'large' or nil)
   if a.compact then
-    local finished, err, cancelled
-    a.request({ id = 42, prompt = '{}' }, function(reason) cancelled = reason end)
+    local finished, err, cancelled, late
+    a.request({ id = 42, prompt = '{}', on_output = function() late = true end }, function(reason)
+      cancelled = reason
+    end)
     a.cancel(42)
     a.compact('[]', function(problem)
       finished, err = true, problem
     end)
     assert(vim.wait(3000, function() return finished end, 5))
-    assert(not err and cancelled == 'cancelled', tostring(err))
+    assert(not err and cancelled == 'cancelled' and not late, tostring(err))
     if kind == 'pi' then
       finished = false
       a.compact('[{}]', function(problem)

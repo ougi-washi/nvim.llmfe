@@ -5,7 +5,7 @@ v / V  →  ,a  →  ❯ simplify  ↵  →  ↵ ✓ / ⌫ ✗  →  next
           ↑                        │
           └──────── refine ────────┘
 
-1 shortcut     1 prompt     0 panels     0 chat
+1 shortcut     inline review     Alt← changes     Alt→ output
 ```
 
 ```diff
@@ -76,28 +76,32 @@ make demo     # Neovim 0.12+ · offline · deterministic edits
 | `Ctrl-R` then register | Paste a Neovim register |
 | `Esc` in prompt | Close without sending · keep draft in history and preserve any review |
 | `Enter` in prompt | Submit · confirm inferred scope |
-| `+ scope` · path and lines | Enter approves this range · Backspace declines · Esc pauses |
-| `Enter` ↵ ✓ | Apply whole change → next |
-| `Backspace` ⌫ ✗ | Reject whole change → next |
-| `,a` during review | Refine current change |
-| `Tab` | Cycle proposals and their context |
+| `? scope` · highlighted source | Enter allows this range · Backspace stops · Esc pauses |
+| `Alt-↑` / `Alt-↓` during review | Previous / next change in this request · wraps across files and includes decided changes |
+| `Alt-←` / `Alt-→` during review | Open change list / model output |
+| `Enter` ↵ ✓ | Apply or keep this change → next undecided |
+| `Backspace` ⌫ ✗ | Reject this change or undo its acceptance → next undecided |
+| `,a` during review | Refine only the current change, including a previous ✓ or ✗ |
+| `Tab` during review | Cycle versions before choosing |
 | `PgDn` / `PgUp` | Same change · accept or reject from any page |
 | `Esc` / leave change / insert | Pause · restore keys |
 | `,a` on `◆` | Jump from request line or resume at the proposed change |
 | `,a` elsewhere | Start another request |
 | Click `◆` in the statusline / `:LLMFE` | Open oldest waiting review in this window |
-| `! stale` → `,a` | Rebuild against live text |
+| `! stale` | Changed source · refine an unapplied proposal against live text · a stale ✓ stays protected |
 | `🔒` | Read-only · existing checkout mapping unchanged |
 | `u` / `:w` | Native undo / save |
 | `:LLMFE simplify` / `:'<,'>LLMFE simplify` | Instruction · optional range |
+| `:LLMFEChanges` | Reopen any change from this project in this Neovim session |
+| `:LLMFEHistory` | Search project requests and public model output, including live work |
 | `:LLMFEContext` | Inspect retrieved paths, ranges and reasons |
 | `:LLMFEReport` | Inspect evidence, diagnostics, review and checks |
 | `:LLMFERollback` | Revert the last reviewed group across buffers · refuses changed or locked sources |
 | `:LLMFE!` | Cancel current request · discard its remaining proposals |
 | `:LLMFE! all` | Cancel all requests · discard all remaining proposals |
-| `:LLMFEForget` | Clear project record, prompt history, retrieved ranges and cache · detach provider session |
+| `:LLMFEForget` | Clear local project memory, prompts, output, reviews and cache · detach provider session |
 
-Prompt history stays in memory for this Neovim session, separately for each project.
+Prompts and unsent drafts follow the project across files, selections and restarts.
 Browsing restores only the text. Press Enter to send it for the current selection or review.
 When you switch buffers, the open draft stays with its source, including the cursor
 and selection. A refinement opened on the same file keeps the earlier draft intact.
@@ -109,36 +113,50 @@ and selection. A refinement opened on the same file keeps the earlier draft inta
   entry keeps the arrows inside that text.
 
 ```text
-2/5   ↵ ✓   ⌫ ✗   ,a ↻   Pg↑↓ 1/4   Esc ⏸
- ↑                             ↑
- change                        page
-
-preview / reject    extmarks only
-↵                   buffer only · 1 undo step
-:w                  disk
+╭ Changes ──────────────────────────────────────────────╮
+│ ✓ src/render/camera.c:2  int a = 0; → int a = START;  │
+│ ✗ src/render/camera.c:4  return a; → return a + 1;    │
+│ ● src/render/camera.c:8  return x+2; → return x+3;    │
+╰──────────────────────────── ↵ jump   Tab output   Esc ╯
 ```
+
+**In the list** use `j` / `k` or arrows, `/` to search, `Enter` to jump to the
+full inline diff, `Tab` to switch between changes and output, and `Esc` or `q` to return.
+Opening a change leaves the buffer untouched. Green ✓ marks applied edits, red ✗
+marks declined edits and blue ● marks pending ones. The same signs appear in the gutter.
+
+**In the diff** `Enter` applies the selected version. `Backspace` on ✓ restores
+that change's original text. Each write to a buffer gets a native undo step.
+Only `:w` saves to disk. Reopening relies on live buffer positions, so decisions
+can be changed during this session while the relevant text still matches.
+The project transcript remains readable after restart.
 
 ## Parallel edits
 
 ```text
-⠹  12   …  generating
+⠹  12   …  + cache.lua  return cache[id]   3s
 ◆  36   …  → 80   ,a
    37   …  ▌
 ────────────────────────────────────────────────────
-⠹ 1   ◆ 3  cache.lua:80 ↗    cache.lua          37,1
-       └─ click / :LLMFE
+⠹ 1 active   ◆ 3  cache.lua:80 ↗    cache.lua   37,1
+              └─ click / :LLMFE
 
 ◆  80   …  ◆ 3   ,a
 ```
 
 | Indicator | Lifetime |
 |---|---|
-| `⠹ 1` · blue tint | Running requests · `LlmfeProgress` |
+| `⠹ 1 active` | Running requests · blue tint marks each source line |
+| `+ path  code` / `− path  code` | Latest streamed addition / removal · `3s` is elapsed time |
 | `◆ 3` · green tint | Waiting changes · `LlmfeReady` · origin and destination |
-| `●` | Later change in the expanded review |
 | `∅ 0` | No changes · until next request |
 | `! provider` | Retry at the marked line with `,a` · dismiss with `:LLMFE!` |
-| `✓ 3   ✗ 1` | Reviewed · 3 seconds |
+| `✓ 3   ✗ 1` | Review totals · reopen with `:LLMFEChanges` |
+
+The inline row follows public commentary, lookups and the code being edited.
+While the provider is silent, it shows the provider or current step and path.
+Open `:LLMFEHistory` for the full proposal, scope requests, findings and replies.
+Scroll up to read earlier output or press `G` to follow new output.
 
 ```text
 stay put    → open inline
@@ -186,7 +204,7 @@ The plugin reuses a selection's previous decisions only when that selection matc
           │
        ⠋ searching     scope · #references · project instructions
           │
-       ⠙ generating ◄─────────────────────────┐
+       ⠙ model output ◄───────────────────────┐
           │                                  │
           ├─ missing context → ⠹ reading ────┘
           │                    same session
@@ -230,13 +248,14 @@ low risk       reconstruct → local checks → self-review
 higher risk    + fresh review on an isolated conversation when supported
 defect         evidence → revised proposal → repeat checks and reviews
 stop           completed review / failure / repeated cycle / cancellation
-approval       + path:line–last   ↵ ✓   ⌫ ✗   Esc ⏸
+approval       ? scope  path:line–last   Enter allow   ⌫ stop   Esc ⏸
 ```
 
 | Stage | Behavior |
 |---|---|
 | Before preview | Unique source matches · full files reconstructed together · baseline syntax comparison with installed parsers |
 | Additional scope | Existing, permitted, non-overlapping lines only · confirm each range before editing · refinements stay on one change |
+| Scope preview | Jump to the highlighted range or show numbered source inline for unopened files · Enter advances one range · accept edits separately |
 | Linked changes | `↔` marks likely dependencies · revalidate remaining changes after a different choice |
 | Semantic checks | Check callers of removed or changed declarations and signatures · optional trusted `semantic(files, phase, evidence)` → diagnostics · phases `baseline`, `proposal`, `final` |
 | Execution | Discovery only by default · [authorized checks, cases, performance and isolation](doc/verification.md) |
@@ -353,7 +372,9 @@ cache      in-memory source cache · 8 MiB / 512 files · recheck before reuse
 | Configured provider | Instructions, targets, recent decisions, permitted paths and excerpts |
 | Project reads | Skip ignored / excluded paths, symlinks, binary files and common credential files |
 | Embedded secrets | Best-effort detection · add sensitive paths to `exclude` |
-| Local records | `memory.persist = false` → no plugin decision file |
+| Local records | `memory.persist = false` keeps decisions, prompt recall and output in memory only |
+| Prompt and output history | Private per-project `.prompts` and `.activity` files under `stdpath("state")/llmfe/` · can include source code · never attached automatically to requests |
+| Public output | Assistant text and structured results · private reasoning, tool events and transport envelopes excluded |
 | Pi and Claude | A private temporary file holds system instructions for the lifetime of the CLI process |
 | Provider history | Provider retention settings apply · exclusions affect new input |
 | Native compaction | Rechecks decision and reference permissions before sending · may use additional model tokens |
@@ -371,6 +392,9 @@ require("llmfe").setup({
     -- Optional fork() → independent adapter sharing this transport
     request = function(req, done)
       -- req.id · req.round · req.stage · req.system · req.schema · req.prompt · req.targets
+      -- Optional public updates via req.on_output(text, "commentary")
+      -- For structured responses, pass each JSON delta to req.on_output(delta).
+      -- Always supply the complete response to done.
       local t = req.targets[1]
       done(nil, { edits = { { target = t.id, before = t.text, after = t.text:upper() } } })
       -- done(error_code, proposal_or_json, session_id)

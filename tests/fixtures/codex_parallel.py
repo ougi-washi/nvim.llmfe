@@ -31,7 +31,16 @@ def complete(thread, status="completed"):
                 )]})
         else:
             text = json.dumps(dict(pid=os.getpid(), prompt=prompt, thread=thread))
-        event("item/completed", thread, turnId=turn, item=dict(type="agentMessage", text=text))
+        event("item/agentMessage/delta", thread, turnId="old", itemId="stale", delta="ignored")
+        event("item/reasoning/textDelta", thread, turnId=turn, itemId="hidden", delta="private")
+        for item, phase, content in [("1", "commentary", "working"), ("2", "final_answer", text)]:
+            start = dict(type="agentMessage", id=item, phase=phase)
+            event("item/started", thread, turnId=turn, item=start)
+            for part in (content[:2], content[2:]):
+                event("item/agentMessage/delta", thread, turnId=turn, itemId=item, delta=part)
+            event("item/completed", thread, turnId=turn, item=dict(start, text=content))
+    else:
+        event("item/agentMessage/delta", thread, turnId=turn, itemId="late", delta="ignored")
     event("turn/completed", thread, turn=dict(id=turn, status=status))
 
 

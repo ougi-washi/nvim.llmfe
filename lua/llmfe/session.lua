@@ -46,8 +46,8 @@ function Session:reviewer()
   if not self.retains_context then return self end
 end
 
-function Session:record(root, decision)
-  if not self:project(root):append(decision) then self.warning = 'state' end
+function Session:record(root, decision, previous)
+  if not self:project(root):append(decision, previous) then self.warning = 'state' end
 end
 
 function Session:detach(root)

@@ -13,9 +13,10 @@ end
 function M.finish(editor, result)
   local plan, workspace = editor.plan, editor.workspace
   local first = editor.hunks[1]
-  local r = first.evidence[first.variant].report or editor.inspection
+  local r = first.evidence[first.committed or first.variant].report or editor.inspection
   if not r then return end
-  local root, id = plan.root, r.id
+  local root, id, order = plan.root, r.id, editor.order
+  editor.final_id = id
   local decisions, session, config = editor.decisions, editor.session, editor.config
   workspace.inspections[root] = r
   r.decisions = { accepted = result.accepted, rejected = result.rejected, remaining = result.remaining }
@@ -23,25 +24,32 @@ function M.finish(editor, result)
   for _, decision in ipairs(editor.decisions) do
     if decision.refinement then revised = revised + 1 end
   end
-  r.totals = editor.session:project(root):measure({
-    accepted = result.accepted, rejected = result.rejected,
-    revised = revised,
+  local previous = plan.counted or { accepted = 0, rejected = 0, revised = 0 }
+  plan.counted = { accepted = result.accepted, rejected = result.rejected, revised = revised }
+  r.totals = session:project(root):measure({
+    accepted = result.accepted - previous.accepted, rejected = result.rejected - previous.rejected,
+    revised = revised - previous.revised,
   })
-  r.stage = 'finished'
-  r.partial = r.partial or result.partial
+  r.stage, r.error = 'finished', nil
+  if r.proposal_partial == nil then r.proposal_partial = r.partial == true end
+  r.partial = r.proposal_partial or result.partial
   r.final = { syntax = result.syntax, semantic = result.semantic, fingerprint = result.fingerprint,
     diagnostics = result.diagnostics, error = result.error }
   if r.validation and r.validation.fingerprint ~= result.fingerprint then
     r.partial = true
     invalidate(r, 'skipped')
   end
-  if result.accepted > 0 then workspace.rollbacks[root] = nil end
+  if result.accepted > 0 or workspace.rollback_orders[root] == order then
+    workspace.rollbacks[root], workspace.rollback_orders[root] = nil, nil
+  end
   if editor.rollback then
     local revert = editor.rollback
+    workspace.rollback_orders[root] = order
     workspace.rollbacks[root] = function()
       local ok, err = revert()
       if ok then
         workspace:stop_checks(root, id)
+        require('llmfe.changes').remove(workspace, order)
         invalidate(r, 'skipped')
         for _, decision in ipairs(decisions) do
           if decision.accepted then

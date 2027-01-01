@@ -243,13 +243,26 @@ local function adapter(server)
     end
   end
 
+  local function commentary(phase)
+    if phase == 'commentary' or phase == 'partial_answer' then return 'commentary' end
+  end
+
   local function item(value)
     if value.type == 'contextCompaction' then job.compacted = true end
-    if
-      value.type == 'agentMessage'
-      and (value.phase == 'final_answer' or value.phase == nil or value.phase == vim.NIL)
-    then
+    if value.type ~= 'agentMessage' then return end
+    if value.phase == 'final_answer' or value.phase == nil or value.phase == vim.NIL then
       job.output = value.text
+    elseif not commentary(value.phase) then
+      return
+    end
+    if not job.cancelled and job.streams then
+      -- A completed item may also be included in turn/completed. Some
+      -- models send whole messages instead of deltas.
+      local key = value.id or value.text
+      if key and not (job.streams[key] and job.streams[key].sent) then
+        job.streams[key] = { sent = true }
+        process.output(job.request, value.text, commentary(value.phase))
+      end
     end
   end
 
@@ -259,12 +272,23 @@ local function adapter(server)
     if method == 'turn/started' and not job.turn then
       job.turn = turn.id
       if job.cancelled then interrupt() end
-    elseif method == 'item/completed' and p.turnId == job.turn then
+    elseif method == 'item/started' and job.turn and p.turnId == job.turn and job.streams then
+      if p.item.type == 'agentMessage' and p.item.id then
+        job.streams[p.item.id] = { kind = commentary(p.item.phase) }
+      end
+    elseif method == 'item/agentMessage/delta' and job.turn and p.turnId == job.turn
+        and job.streams and not job.cancelled and p.itemId then
+      local stream = job.streams[p.itemId] or {}
+      job.streams[p.itemId], stream.sent = stream, true
+      process.output(job.request, p.delta, stream.kind)
+    elseif method == 'item/completed' and job.turn and p.turnId == job.turn then
       item(p.item)
     elseif method == 'turn/completed' and turn.id == job.turn then
       if turn.status ~= 'completed' then return finish('turn') end
+      local owner = job
       for _, value in ipairs(turn.items or {}) do
         item(value)
+        if job ~= owner then return end
       end
       if job.compact then
         if job.compacted then return finish() end
@@ -410,7 +434,7 @@ local function adapter(server)
     end
     if not config then return cb('stopped') end
     server.alive()
-    job = { request = request, cb = cb }
+    job = { request = request, cb = cb, streams = request.on_output and {} or nil }
     if session then return submit() end
     if settings then return open_thread() end
     cwd = cwd or process.workspace(config.root)

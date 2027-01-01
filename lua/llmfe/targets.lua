@@ -187,7 +187,7 @@ local function anchor(hunks, target)
         local finish = math.min(count, row + #h.old)
         h.span = range.track({
           buf = buf, row = row, col = 0, end_row = finish, end_col = 0, linewise = true,
-        }, target.ns)
+        }, target.ns, true)
         if #h.old == 0 then h.neighbors = around(buf, row) end
       elseif changed then
         h.span = range.track(vim.deepcopy(base))
@@ -202,7 +202,7 @@ local function anchor(hunks, target)
           end_row = row + #h.old - 1,
           end_col = ec,
           linewise = false,
-        })
+        }, target.ns, true)
         if #h.old == 1 and h.old[1] == '' then h.neighbors = around(buf, row) end
       end
       -- A response rejected before verification stays non-actionable even
@@ -257,6 +257,11 @@ function M.position(h)
   return span, stale
 end
 
+function M.expected(h)
+  if h.blank then return { '' } end
+  return h.decision == 'accepted' and h.variants[h.committed] or h.old
+end
+
 function M.current(plan, h)
   local ok, err = allowed(plan, h.target)
   if not ok then return nil, err end
@@ -264,12 +269,12 @@ function M.current(plan, h)
   if not span then return nil, stale end
   local success, lines = pcall(range.read, span)
   if not success then return nil, 'stale' end
-  return span, stale or not vim.deep_equal(lines, h.old), lines
+  return span, stale or not vim.deep_equal(lines, M.expected(h)), lines
 end
 
 function M.locked(buf) return vim.bo[buf].readonly or not vim.bo[buf].modifiable end
 
-function M.apply(plan, hunks, index)
+function M.apply(plan, hunks, index, replacement)
   local h = hunks[index]
   local span, stale = M.current(plan, h)
   if not span then return nil, stale end
@@ -278,31 +283,36 @@ function M.apply(plan, hunks, index)
   if name and name ~= '' and scope.ignored(plan.root, name, {}, false, true) then return nil, 'excluded' end
   if M.locked(span.buf) then return nil, 'readonly' end
   if api.nvim_get_current_buf() ~= span.buf then return nil, 'buffer' end
-  -- An insertion can border a preceding change. Update its guard only
-  -- when the original neighbors still matched immediately before our edit.
+  -- Decisions can arrive in either order. Refresh a bordering insertion
+  -- guard only if it still matched immediately before this edit.
   local recheck = {}
-  for i = index + 1, #hunks do
-    local next_change = hunks[i]
-    if next_change.target ~= h.target then break end
-    local pos = range.position(next_change.span)
-    if pos and pos.row > span.end_row + 2 then break end
-    if next_change.neighbors and pos then
-      local current, changed = M.current(plan, next_change)
-      if current and not changed then recheck[#recheck + 1] = next_change end
+  for _, other in ipairs(hunks) do
+    if other ~= h and other.neighbors and other.target.buf == span.buf then
+      local pos = range.position(other.span)
+      if pos and pos.row >= span.row - 1 and pos.row <= span.end_row + 1 then
+        local current, changed = M.current(plan, other)
+        if current and not changed then recheck[#recheck + 1] = other end
+      end
     end
   end
-  local replacement = h.variants[h.variant]
+  -- Neovim always keeps one line. A whole-buffer deletion leaves a real
+  -- blank row which must be matched and consumed on the next replacement.
+  local blank = span.linewise and #replacement == 0 and span.row == 0
+    and span.end_row == api.nvim_buf_line_count(span.buf)
   local success = pcall(range.apply, span, replacement)
   if not success then return nil, 'apply' end
-  -- Track the accepted bytes as well. A later undo or manual correction
-  -- must reach the provider before the completed review is compacted.
+  h.blank = blank
+  -- Anchor the live bytes. Reopening a decision must compare against the
+  -- last applied variant, including a gap left by a deletion.
   if span.linewise then
-    span.end_row = span.row + #replacement
+    span.end_row = span.row + (blank and 1 or #replacement)
   else
     span.end_row = span.row + #replacement - 1
     span.end_col = #replacement[#replacement] + (#replacement == 1 and span.col or 0)
   end
-  h.applied = range.track(span)
+  api.nvim_buf_del_extmark(span.buf, h.span.ns, h.span.mark)
+  h.span = range.track(span, span.ns, true)
+  h.neighbors = span.row == span.end_row and span.col == span.end_col and around(span.buf, span.row) or nil
   for _, following in ipairs(recheck) do
     local position = range.position(following.span)
     if position then following.neighbors = around(span.buf, position.row) end
@@ -315,8 +325,9 @@ function M.refresh(h, span, old)
     span.col, span.end_col = 0, 0
   end
   h.old, h.stale, h.variants, h.rebased = old, false, {}, true
-  h.neighbors = #old == 0 and around(span.buf, span.row) or nil
-  h.span = range.track(span)
+  h.committed, h.blank = nil, nil
+  h.neighbors = span.row == span.end_row and span.col == span.end_col and around(span.buf, span.row) or nil
+  h.span = range.track(span, span.ns, true)
 end
 
 return M

@@ -351,8 +351,13 @@ function M.references(refs)
   return result
 end
 
-function Record:append(decision)
+function Record:append(decision, previous)
   local records = self.data.decisions
+  if previous then
+    for i, record in ipairs(records) do
+      if record == previous then table.remove(records, i) break end
+    end
+  end
   records[#records + 1] = decision
   self.data.decisions = recent(records)
   return self:save()

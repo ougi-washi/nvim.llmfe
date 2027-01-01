@@ -2,6 +2,14 @@
 -- contain several newline-delimited JSON messages.
 local M = {}
 
+-- Live text is advisory. Renderer failures must never abort a provider turn
+-- or disconnect other sessions sharing its transport.
+function M.output(req, text, kind)
+  if req and req.on_output and type(text) == 'string' and text ~= '' then
+    pcall(req.on_output, text, kind)
+  end
+end
+
 -- Give an interrupt a short chance to preserve the live session. A stuck
 -- initializer or a missing terminal event must not block the next request.
 function M.interrupt(job, disconnect)

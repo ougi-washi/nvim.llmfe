@@ -1,0 +1,227 @@
+local api, fn = vim.api, vim.fn
+local changes = require('llmfe.changes')
+local text = require('llmfe.view_text')
+local M = {}
+local ns = api.nvim_create_namespace('llmfe.inspector')
+
+-- Clip only the one-line preview. Enter always opens the complete diff.
+local function clip(s, cells)
+  if cells < 1 then return '' end
+  if fn.strdisplaywidth(s) <= cells then return s end
+  local room = cells - fn.strdisplaywidth('…')
+  if room < 0 then return '' end
+  local start, finish = 0, cells
+  while start < finish do
+    local mid = math.ceil((start + finish) / 2)
+    if fn.strdisplaywidth(fn.strcharpart(s, 0, mid, true)) <= room then
+      start = mid
+    else
+      finish = mid - 1
+    end
+  end
+  return fn.strcharpart(s, 0, start, true) .. '…'
+end
+
+local function preview(lines, cells)
+  if not lines[1] then return '' end
+  local line = lines[1]
+  local start = line:match('^%s*()')
+  local sample = line:sub(start, start + cells * 4)
+  local s = fn.strtrans(vim.trim(fn.strcharpart(sample, 0, cells + 1, true)))
+  if s == '' then s = '↵' end
+  return s .. ((#lines > 1 or start + #sample <= #line) and ' …' or '')
+end
+
+local function change_lines(panel, width)
+  local lines, styles, selected = {}, {}, nil
+  local rows = changes.list(panel.workspace, panel.root)
+  panel.rows = rows
+  for i, row in ipairs(rows) do
+    local h = row.hunk
+    if row.group == panel.review and row.index == row.group.index then
+      selected = i
+    elseif not selected and h.target.path == panel.file then
+      selected = i
+    end
+    local glyph, hl = text.decision(h.decision)
+    local prefix = ' ' .. glyph .. ' '
+    local address = fn.strtrans(row.path) .. ':' .. row.line
+    local space = width - fn.strdisplaywidth(prefix)
+    local line = prefix .. text.trailing(address, space - math.min(14, math.floor(space / 3)))
+    local room = width - fn.strdisplaywidth(line) - 2
+    local ranges = { { hl, 1, #glyph + 1 }, { 'Directory', #glyph + 2, #line } }
+    local function add(s, color)
+      local pos = #line
+      line = line .. s
+      ranges[#ranges + 1] = { color, pos, #line }
+    end
+    if room > 4 then
+      local new = h.variants[h.committed or h.variant]
+      local both = #new > 0 and #h.old > 0
+      local before, after = preview(h.old, room), preview(new, room)
+      local available = room - (both and fn.strdisplaywidth(' → ') or 0)
+      local left = math.min(fn.strdisplaywidth(before),
+        math.max(math.floor(available / 2), available - fn.strdisplaywidth(after)))
+      line = line .. '  '
+      if #h.old > 0 then add(clip(before, left), 'Removed') end
+      if both then add(' → ', 'Comment') end
+      if #new > 0 then add(clip(after, available - left), 'Added') end
+    end
+    lines[i], styles[i] = line, ranges
+  end
+  return lines, styles, selected or 1
+end
+
+local history_hl = { ['- '] = 'Removed', ['+ '] = 'Added', ['❯'] = 'Title', ['›'] = 'DiagnosticInfo' }
+local function history_lines(panel, refresh)
+  local lines, offset, snapshot = require('llmfe.transcript').lines(panel.workspace, panel.root,
+    refresh and panel.snapshot)
+  panel.snapshot = snapshot
+  local styles = {}
+  for i, line in ipairs(lines) do
+    local hl = history_hl[line:sub(1, 2)] or history_hl[line:sub(1, 3)]
+    if hl then styles[i] = { { hl, 0, #line } } end
+  end
+  return lines, styles, offset + #lines, offset
+end
+
+local function owns_window(panel)
+  return api.nvim_win_is_valid(panel.win) and api.nvim_win_get_buf(panel.win) == panel.buf
+end
+
+local function render(panel, refresh)
+  local buf, win = panel.buf, panel.win
+  if win and not owns_window(panel) then return end
+  local history = panel.kind == 'history'
+  local cursor = refresh and api.nvim_win_get_cursor(win)
+  local previous = not history and (cursor and panel.rows[cursor[1]] or panel.selected)
+  local reading = history and (cursor and cursor[1] < api.nvim_buf_line_count(buf) and cursor
+    or not cursor and panel.reading)
+  local width = math.max(1, math.min(vim.o.columns - 4, math.max(60, math.floor(vim.o.columns * 0.86))))
+  local lines, styles, selected, offset
+  if history then lines, styles, selected, offset = history_lines(panel, refresh)
+  else lines, styles, selected = change_lines(panel, width) end
+  offset = offset or 0
+  if offset + #lines == 0 then lines[1] = ' ∅' end
+  local total = offset + #lines
+  local height = math.max(1, math.min(vim.o.lines - 4, math.floor(vim.o.lines * 0.7), total))
+  local title = history and ' Output ' or ' Changes '
+  local footer = history and ' Tab changes   Esc ' or ' ↵ jump   Tab output   Esc '
+  local config = {
+    relative = 'editor', width = width, height = height,
+    row = math.max(0, math.floor((vim.o.lines - height - 2) / 2)),
+    col = math.max(0, math.floor((vim.o.columns - width - 2) / 2)),
+    title = { { title, 'Title' } }, footer = { { footer, 'Comment' } }, footer_pos = 'right',
+  }
+  if win then
+    api.nvim_win_set_config(win, config)
+  else
+    config.style, config.border, config.noautocmd = 'minimal', 'rounded', true
+    win = api.nvim_open_win(buf, true, config)
+    panel.win = win
+    vim.wo[win].scrolloff, vim.wo[win].smoothscroll = 1, true
+    vim.wo[win].foldenable, vim.wo[win].conceallevel = false, 0
+  end
+  if previous then
+    for i, entry in ipairs(panel.rows) do
+      if entry.hunk == previous.hunk then selected = i break end
+    end
+  elseif reading then
+    selected = reading[1]
+  end
+  vim.wo[win].wrap, vim.wo[win].cursorline = history, not history
+  if #lines > 0 or offset ~= api.nvim_buf_line_count(buf) then
+    vim.bo[buf].modifiable = true
+    api.nvim_buf_clear_namespace(buf, ns, offset, -1)
+    api.nvim_buf_set_lines(buf, offset, -1, false, lines)
+    vim.bo[buf].modifiable = false
+  end
+  for i, chunks in pairs(styles) do
+    for _, chunk in ipairs(chunks) do
+      api.nvim_buf_set_extmark(buf, ns, offset + i - 1, chunk[2], { end_col = chunk[3], hl_group = chunk[1] })
+    end
+  end
+  api.nvim_win_set_cursor(win, { math.max(1, math.min(total, selected)), reading and reading[2] or 0 })
+end
+
+function M.refresh(workspace)
+  local panel = workspace.panel
+  if not panel or panel.scheduled then return end
+  panel.scheduled = true
+  vim.defer_fn(function()
+    panel.scheduled = false
+    if panel == workspace.panel then render(panel, true) end
+  end, 100)
+end
+
+function M.close(workspace, resume, destination)
+  local panel = workspace.panel
+  if not panel then return end
+  workspace.panel = nil
+  -- A buffer picker can reuse the floating window before BufLeave runs.
+  if owns_window(panel) then api.nvim_win_close(panel.win, true) end
+  local edit = panel.review
+  if resume and edit and edit.phase == 'paused' and api.nvim_get_current_win() == panel.parent
+      and api.nvim_get_current_buf() == panel.source then
+    edit:invoke()
+    if edit.phase == 'review' then edit.view:restore_page(panel.page) end
+  elseif edit and edit ~= destination and edit.reopened and edit.phase == 'paused' then
+    edit:reset()
+  end
+end
+
+function M.open(workspace, kind)
+  if workspace.panel then
+    local panel = workspace.panel
+    if not owns_window(panel) then return M.close(workspace) end
+    if panel.kind == kind then return end
+    local cursor = api.nvim_win_get_cursor(panel.win)
+    if panel.kind == 'changes' then panel.selected = panel.rows[cursor[1]]
+    else panel.reading = cursor[1] < api.nvim_buf_line_count(panel.buf) and cursor end
+    panel.kind = kind
+    return render(panel)
+  end
+  local front = workspace.front
+  if front.phase == 'switching' or front.phase == 'prompt' then return end
+  local source = api.nvim_get_current_buf()
+  local root = require('llmfe.scope').root(source, workspace.config)
+  if not root then return end
+  local panel = {
+    kind = kind, workspace = workspace, root = root, parent = api.nvim_get_current_win(),
+    source = source, file = api.nvim_buf_get_name(source),
+  }
+  if front.phase == 'review' then
+    panel.review, panel.page = front, front.view.page
+    front:pending(front.issue)
+  end
+  local buf = api.nvim_create_buf(false, true)
+  vim.bo[buf].bufhidden, vim.bo[buf].modeline, vim.bo[buf].undofile = 'wipe', false, false
+  vim.bo[buf].undolevels = -1
+  panel.buf = buf
+  render(panel)
+  workspace.panel = panel
+  local function bind(key, callback)
+    vim.keymap.set('n', key, callback, { buf = buf, nowait = true, silent = true })
+  end
+  local function close() M.close(workspace, true) end
+  bind('q', close)
+  bind('<Esc>', close)
+  bind('<Tab>', function() M.open(workspace, panel.kind == 'history' and 'changes' or 'history') end)
+  bind('<CR>', function()
+    if panel.kind ~= 'changes' then return end
+    local row = panel.rows[api.nvim_win_get_cursor(panel.win)[1]]
+    if not row then return end
+    M.close(workspace, false, row.group)
+    local ok, err = changes.select(workspace, row)
+    if not ok then api.nvim_echo({ { '! ' .. err, 'DiagnosticWarn' } }, false, {}) end
+  end)
+  api.nvim_create_autocmd({ 'WinLeave', 'BufLeave' }, {
+    buffer = buf, once = true, callback = function()
+      vim.schedule(function()
+        if workspace.panel == panel then M.close(workspace) end
+      end)
+    end,
+  })
+end
+
+return M

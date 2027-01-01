@@ -36,12 +36,24 @@ local function await(start)
   return output, session
 end
 
+local function streamed(a, request)
+  local parts = {}
+  request.on_output = function(text, kind)
+    if not kind then parts[#parts + 1] = text end
+  end
+  local output, session = await(function(cb) a.request(request, cb) end)
+  assert(#parts > 0, name .. ' missing streamed answer')
+  local answer = type(output) == 'string' and vim.json.decode(output) or output
+  assert(vim.deep_equal(answer, vim.json.decode(table.concat(parts))), name .. ' stream mismatch')
+  return output, session
+end
+
 local function edit(a, id)
   local targets = { { id = 'file_1', relative = 'example.lua', text = 'return 41', linewise = true } }
   local marker = id == 6 and 'project_fresh' or id == 4 and 'project_beta' or 'project_alpha'
   local plan = { targets = targets, instruction = marker .. ' replace 41 with 42' }
   local request = require('llmfe.prompt').build(id, plan, {}, {}, nil, {}, { results = {} })
-  local output, session = await(function(cb) a.request(request, cb) end)
+  local output, session = streamed(a, request)
   local parsed = assert(require('llmfe.protocol').decode(output))
   local changes = assert(require('llmfe.patch').build(targets, parsed.proposal))
   assert(session and #changes == 1 and changes[1].variants[1][1] == 'return 42')

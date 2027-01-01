@@ -11,14 +11,17 @@ function M.clear(ns)
   marked[ns] = nil
 end
 
-function M.track(span, ns)
+function M.track(span, ns, guard_gap)
   ns = ns or span.ns or default_ns
   span.ns = ns
+  local empty = span.row == span.end_row and span.col == span.end_col
   span.mark = api.nvim_buf_set_extmark(span.buf, ns, span.row, span.col, {
     end_row = span.end_row,
     end_col = span.end_col,
-    right_gravity = true,
-    end_right_gravity = span.row == span.end_row and span.col == span.end_col,
+    -- Inserting text at a deletion point must invalidate the empty span
+    -- even if both surrounding lines are identical.
+    right_gravity = not (guard_gap and empty),
+    end_right_gravity = empty,
   })
   marked[ns] = marked[ns] or {}
   marked[ns][span.buf] = true

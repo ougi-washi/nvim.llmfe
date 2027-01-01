@@ -2,6 +2,7 @@
 -- edit owns Normal-mode keys. Every other edit keeps its own moving marker.
 local api = vim.api
 local Editor = require('llmfe.editor')
+local inspector = require('llmfe.inspector')
 local locator = require('llmfe.locator')
 local range = require('llmfe.range')
 local Workspace = {}
@@ -16,7 +17,22 @@ function Workspace:available()
   return edit
 end
 
+function Workspace:inspect(kind)
+  inspector.open(self, kind)
+end
+
+-- Scratch windows have no project path of their own. Resolve operations
+-- against their source, even if the working directory is another project.
+function Workspace:root()
+  local buf = api.nvim_get_current_buf()
+  if self.panel and self.panel.buf == buf then return self.panel.root end
+  local front = self.front
+  if front.draft and front.draft.buf == buf then return front.origin.root end
+  return require('llmfe.scope').root(buf, self.config)
+end
+
 function Workspace:refresh()
+  if self.panel then inspector.refresh(self) end
   if not self.group.suspended then locator.refresh(self) end
 end
 
@@ -123,11 +139,13 @@ function Workspace.new(config)
     sequence = 0,
     submitted = 0,
     edits = {},
+    reviews = {},
     prompts = {},
     drafts = {},
     reports = {},
     inspections = {},
     rollbacks = {},
+    rollback_orders = {},
     checks = {},
     group = {},
   }, Workspace)
@@ -153,6 +171,10 @@ function Workspace.new(config)
     end)
   end)
   on({ 'CursorMoved', 'CursorMovedI', 'TextChanged' }, Editor.focus_changed)
+  api.nvim_create_autocmd('BufWritePost', {
+    group = group,
+    callback = function(event) require('llmfe.changes').written(self, event.buf, event.match) end,
+  })
   on('BufEnter', function()
     if not self.next_review then return end
     local path = api.nvim_buf_get_name(0)
@@ -163,9 +185,11 @@ function Workspace.new(config)
     self:refresh()
   end)
   on({ 'TextChanged', 'TextChangedI', 'TextChangedP' }, function()
+    if self.panel and self.panel.buf == api.nvim_get_current_buf() then return end
     if self.has_markers then self:refresh() end
   end)
   on({ 'WinResized', 'VimResized' }, function(edit)
+    if self.panel then inspector.refresh(self) end
     if edit.phase == 'review' then edit.view:resize() end
   end)
   on('VimLeavePre', function() self:close() end)
@@ -221,6 +245,7 @@ function Workspace:current()
 end
 
 function Workspace:invoke(instruction, explicit, command)
+  if self.panel then return end
   if next(self.drafts) then self:sync_prompt() end
   local front = self.front
   if front.phase == 'switching' then return end
@@ -260,6 +285,7 @@ function Workspace:invoke(instruction, explicit, command)
 end
 
 function Workspace:reset(all)
+  inspector.close(self)
   if all then
     self:stop_checks()
     self.group.suspended = true
@@ -296,9 +322,9 @@ function Workspace:stop_checks(root, request)
 end
 
 function Workspace:forget()
-  local root = self.front.phase == 'prompt' and self.front.origin.root
-    or require('llmfe.scope').root(api.nvim_get_current_buf(), self.config)
+  local root = self:root()
   if not root then return end
+  inspector.close(self)
   local group = self.group
   group.suspended = true
   for _, edit in ipairs(self.edits) do
@@ -306,14 +332,18 @@ function Workspace:forget()
     if origin and origin.root == root then edit:reset(true) end
   end
   for _, edit in ipairs(self.edits) do edit.session:detach(root) end
+  require('llmfe.changes').clear(self, root)
+  local log_ok = require('llmfe.transcript').forget(self, root)
+  local prompts_ok = require('llmfe.prompt_history').forget(root, self.prompts[root])
   self.prompts[root] = nil
   self.reports[root] = nil
-  self.inspections[root], self.rollbacks[root] = nil, nil
+  self.inspections[root], self.rollbacks[root], self.rollback_orders[root] = nil, nil, nil
   self:stop_checks(root)
   require('llmfe.verify').forget(root)
   require('llmfe.project').forget(root)
   require('llmfe.diagnostics').forget()
   local ok = group.primary:forget(root)
+  ok = ok and prompts_ok and log_ok
   group.suspended = false
   for _, edit in ipairs(self.edits) do edit.session:drain() end
   if not ok then group.primary.warning = 'state' end
@@ -322,10 +352,18 @@ function Workspace:forget()
 end
 
 function Workspace:close()
+  inspector.close(self)
+  self.closed = true
   self.group.suspended = true
   self:stop_checks()
   self.bar:close()
-  for _, edit in ipairs(self.edits) do edit:reset() end
+  require('llmfe.changes').clear(self)
+  -- The active draft must be the first recalled on the next start.
+  local front = self.front
+  for _, edit in ipairs(self.edits) do
+    if edit ~= front then edit:reset() end
+  end
+  front:reset()
   for _, edit in ipairs(self.edits) do edit.session:stop() end
   require('llmfe.project').forget()
   require('llmfe.verify').forget()

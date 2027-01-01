@@ -16,7 +16,9 @@ local function hint(width)
 end
 
 function M.remember(history, text)
-  if text:find('%S') and text ~= history[#history] then history[#history + 1] = text end
+  if not text:find('%S') or text == history[#history] then return end
+  history[#history + 1] = text
+  if history.save then history.save(text) end
 end
 
 local function buffer_command(line)
@@ -163,10 +165,10 @@ function M.open(opts, callback)
     end
   end
 
-  local function finish(send)
+  local function finish(send, saved)
     if closed then return end
     closed = true
-    local text = capture(send)
+    local text = saved or capture(send)
     local answer = send and text and text:find('%S') and text or nil
     if api.nvim_win_is_valid(win) and api.nvim_win_get_buf(win) == buf then
       if api.nvim_get_current_win() == win then vim.cmd('stopinsert') end
@@ -178,10 +180,12 @@ function M.open(opts, callback)
   local function cancel()
     if closed then return end
     if api.nvim_get_current_buf() == buf and fn.mode():match('^[iR]') then
+      -- VimLeavePre can close the editor before an InsertLeave runs.
+      local saved = capture(false)
       api.nvim_create_autocmd('InsertLeave', {
         buffer = buf,
         once = true,
-        callback = function() vim.schedule(function() finish(false) end) end,
+        callback = function() vim.schedule(function() finish(false, saved) end) end,
       })
       vim.cmd('stopinsert')
     else

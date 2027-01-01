@@ -30,21 +30,53 @@ local function stop_progress(self)
   end
 end
 
+-- Preserve source visibility. When the end of the code is off-screen,
+-- put output in one virtual row next to it instead of hiding the stream.
+local function progress_layout(self, item, row)
+  local win = fn.bufwinid(self.buf)
+  local width = win == -1 and vim.o.columns or api.nvim_win_get_width(win)
+  local tick = api.nvim_buf_get_changedtick(self.buf)
+  if item.row ~= row or item.tick ~= tick or item.width ~= width or item.win ~= win then
+    item.win, item.width, item.row, item.tick = win, width, row, tick
+    local info = win ~= -1 and fn.getwininfo(win)[1]
+    local gutter = info and info.textoff or 0
+    item.inline = win ~= -1 and vim.wo[win].signcolumn == 'no'
+    local bytes = api.nvim_buf_get_offset(self.buf, row + 1) - api.nvim_buf_get_offset(self.buf, row)
+    local cells = bytes > width * 4 and width or fn.strdisplaywidth(api.nvim_buf_get_lines(self.buf, row, row + 1, true)[1])
+    item.room = math.max(1, width - gutter - (item.inline and 4 or 2))
+    item.free = item.room - cells
+    item.last = nil
+  end
+  local seconds = math.floor((vim.uv.hrtime() - item.started) / 1e9)
+  if item.last == item.message and item.seconds == seconds then return end
+  item.last, item.seconds = item.message, seconds
+  local stamp = seconds > 0 and ('  %ds'):format(seconds) or ''
+  local needed = fn.strdisplaywidth(item.message .. stamp)
+  item.below = needed > item.free and item.free < math.min(32, item.room)
+  local space = item.below and item.room or item.free
+  if space < #stamp + 8 then stamp = '' end
+  item.stamp = stamp
+  item.label = text.trailing(item.message, math.max(1, space - #stamp))
+end
+
 local function draw_progress(self, row)
   local item = active[self]
   local glyph = frames[frame]
-  local prefix = item.inline and '  ' .. glyph .. ' ' or '  '
   row = math.max(0, math.min(row, api.nvim_buf_line_count(self.buf) - 1))
-  api.nvim_buf_set_extmark(self.buf, self.ns, row, 0, {
-    id = 1,
-    line_hl_group = 'LlmfeProgress',
-    sign_text = glyph,
-    sign_hl_group = 'DiagnosticInfo',
-    virt_text = { { prefix .. item.message, 'DiagnosticInfo' } },
-    virt_text_pos = 'eol',
-    hl_mode = 'combine',
-    priority = 60,
-  })
+  progress_layout(self, item, row)
+  local prefix = item.inline and '  ' .. glyph .. ' ' or '  '
+  local label = { { prefix .. item.label, item.color }, { item.stamp, 'Comment' } }
+  local opts = {
+    id = 1, line_hl_group = 'LlmfeProgress', sign_text = glyph,
+    sign_hl_group = 'DiagnosticInfo', hl_mode = 'combine', priority = 60,
+  }
+  if item.below then
+    opts.virt_lines = { label }
+    opts.virt_lines_above = item.win ~= -1 and fn.line('w$', item.win) == row + 1 and row > 0
+  else
+    opts.virt_text, opts.virt_text_pos = label, 'eol'
+  end
+  api.nvim_buf_set_extmark(self.buf, self.ns, row, 0, opts)
 end
 
 local function animate()
@@ -101,29 +133,30 @@ local function clear_signs(self)
   self.sign_buf, self.sign_win = nil, nil
 end
 
--- The pending extmarks follow edits. Only the sign for the newly expanded
--- change needs removing, even in a file with thousands of proposals.
+-- Extmarks move with buffer edits. When navigating within a file only
+-- the previously expanded row and the new focus change their signs.
 local function pending_signs(self, o, limit)
+  local function place(i)
+    local row, decision = o.pending(i)
+    if not row then return end
+    row = math.max(0, math.min(row, limit))
+    local sign, color = text.decision(decision)
+    api.nvim_buf_set_extmark(o.buf, self.signs, row, 0, {
+      id = i, sign_text = sign, sign_hl_group = color, priority = 8,
+    })
+  end
+  if not o.pending then return clear_signs(self) end
   if self.sign_buf == o.buf and self.sign_win == o.win then
+    if self.sign_index ~= o.index then place(self.sign_index) end
+    self.sign_index = o.index
     api.nvim_buf_del_extmark(o.buf, self.signs, o.index)
     return
   end
   clear_signs(self)
-  if not o.pending then return end
-  self.sign_buf, self.sign_win = o.buf, o.win
+  self.sign_buf, self.sign_win, self.sign_index = o.buf, o.win, o.index
   api.nvim__ns_set(self.signs, { wins = { o.win } })
-  for i = o.index + 1, o.total do
-    local row = o.pending(i)
-    if not row then break end
-    row = math.max(0, math.min(row, limit))
-    if row < self.first or row > self.last then
-      api.nvim_buf_set_extmark(o.buf, self.signs, row, 0, {
-        id = i,
-        sign_text = '●',
-        sign_hl_group = 'DiagnosticInfo',
-        priority = 8,
-      })
-    end
+  for i = 1, o.total do
+    if i ~= o.index then place(i) end
   end
 end
 
@@ -180,9 +213,10 @@ function View:progress(buf, row, message)
     self.buf = buf
     api.nvim__ns_set(self.ns, { wins = {} })
     line_color('LlmfeProgress', 'DiagnosticInfo', 0x539bf5, 236, 254)
-    active[self] = { inline = vim.wo.signcolumn == 'no' }
+    active[self] = { started = vim.uv.hrtime() }
   end
   active[self].message = message
+  active[self].color = message:match('^%+ ') and 'Added' or message:match('^− ') and 'Removed' or 'DiagnosticInfo'
   draw_progress(self, row)
   if not timer then timer = fn.timer_start(90, animate, { ['repeat'] = -1 }) end
 end
@@ -231,12 +265,16 @@ function View:status(buf, row, message, hl)
   api.nvim__ns_set(self.ns, { wins = {} })
   row = math.max(0, math.min(row, api.nvim_buf_line_count(buf) - 1))
   hl = hl or 'DiagnosticInfo'
-  local opts = { virt_text = { { '  ' .. message, hl } }, virt_text_pos = 'eol_right_align' }
+  local chunks = type(message) == 'string' and { { message, hl } } or message
+  local opts = { virt_text = { { '  ' } }, virt_text_pos = 'eol_right_align' }
+  vim.list_extend(opts.virt_text, chunks)
   -- Leave a glyph in the gutter when right alignment would clip the status.
   if buf == api.nvim_get_current_buf() and not vim.wo.wrap then
     local info = fn.getwininfo(api.nvim_get_current_win())[1]
-    if fn.strdisplaywidth(fn.getline(row + 1) .. '  ' .. message) > info.width - info.textoff then
-      opts.sign_text, opts.sign_hl_group = fn.strcharpart(message, 0, 1), hl
+    local used = fn.strdisplaywidth(fn.getline(row + 1))
+    for _, chunk in ipairs(opts.virt_text) do used = used + fn.strdisplaywidth(chunk[1]) end
+    if used > info.width - info.textoff then
+      opts.sign_text, opts.sign_hl_group = fn.strcharpart(chunks[1][1], 0, 1), chunks[1][2]
     end
   end
   mark(self, row, 0, opts)
@@ -257,19 +295,26 @@ function View:contains(win, buf, row, col)
   return (row > self.first or col >= o.col) and (row < self.last or col < o.end_col)
 end
 
-local function removed(self, item)
-  local opts = { sign_text = '−', sign_hl_group = 'Removed', priority = 150 }
+local function highlight(self, item)
+  if self.opts.approval then
+    return mark(self, item.row, 0, {
+      sign_text = '▏', sign_hl_group = 'DiagnosticWarn', line_hl_group = 'LlmfeScope', priority = 150,
+    })
+  end
+  local applied = self.opts.applied
+  local style = applied and 'DiffAdd' or 'DiffDelete'
+  local opts = { sign_text = applied and '+' or '−', sign_hl_group = applied and 'Added' or 'Removed', priority = 150 }
   if self.opts.linewise then
-    opts.line_hl_group = 'DiffDelete'
+    opts.line_hl_group = style
   else
     opts.end_col = item.col + item.len
-    opts.hl_group = 'DiffDelete'
+    opts.hl_group = style
   end
   mark(self, item.row, item.col, opts)
   for _, word in ipairs(item.words) do
     mark(self, item.row, item.col + word[1], {
       end_col = item.col + word[2],
-      hl_group = { 'DiffDelete', 'LlmfeWord' },
+      hl_group = { style, 'LlmfeWord' },
       priority = 160,
     })
   end
@@ -321,13 +366,21 @@ local function draw(self, page)
     if item.row then
       first, last = first or item.row, item.row
       if fn.foldclosed(item.row + 1) ~= -1 then reveal(item.row, 0) end
-      removed(self, item)
+      highlight(self, item)
     else
       lines[#lines + 1] = item
     end
   end
   local limit = api.nvim_buf_line_count(self.buf) - 1
-  local above = self.small or (#o.old > 0 and self.overflow) or (#o.old == 0 and o.row <= limit)
+  -- A revisited acceptance has the new lines in the real buffer. Show
+  -- the old text above them and keep the controls beneath the change.
+  local leading = 0
+  if first and (o.applied or o.approval) and #lines > 0 then
+    mark(self, first, 0, { virt_lines = lines, virt_lines_above = true, virt_lines_leftcol = true })
+    leading, lines = #lines, {}
+  end
+  local virtual = o.applied and not first or #o.old == 0 and not o.applied
+  local above = self.small or self.overflow or (virtual and o.row <= limit)
   local anchor = last or ((above or o.stale) and self.first or self.last)
   if not first and vim.wo.signcolumn:match('^auto') then
     mark(self, anchor, 0, { sign_text = ' ', priority = 1 })
@@ -341,14 +394,14 @@ local function draw(self, page)
   mark(self, anchor, 0, { virt_lines = lines, virt_lines_above = above, virt_lines_leftcol = true })
 
   -- Reserve room for the whole page including the last action row.
-  local spare = self.height - #lines - (anchor - focus + 1) - self.extra
+  local spare = self.height - #lines - leading - (anchor - focus + 1) - self.extra
   local context = math.max(0, math.floor(spare / 2))
   if not above then
     local current = focus + 1 - topline
     if current >= self.margin and current < spare then context = current end
     context = math.max(context, self.margin)
   end
-  position(focus, context + (above and #lines or 0))
+  position(focus, context + leading + (above and #lines or 0))
 end
 
 local function controls(self)
@@ -358,6 +411,12 @@ local function controls(self)
   end)
   bind(self, '<BS>', o.actions.reject)
   bind(self, '<Esc>', o.actions.pause)
+  if o.actions.move and o.total > 1 then
+    bind(self, '<M-Up>', function() o.actions.move(-1) end)
+    bind(self, '<M-Down>', function() o.actions.move(1) end)
+  end
+  if o.actions.changes then bind(self, '<M-Left>', o.actions.changes) end
+  if o.actions.history then bind(self, '<M-Right>', o.actions.history) end
   if o.variants > 1 and not o.stale then bind(self, '<Tab>', o.actions.cycle) end
   if self.pages > 1 then
     local function move(delta)
@@ -376,6 +435,7 @@ function View:show(o)
     return clear_signs(self)
   end
   self.buf, self.opts = o.buf, o
+  if o.approval then line_color('LlmfeScope', 'DiagnosticWarn', 0xe6b450, 58, 229) end
   self.tick = api.nvim_buf_get_changedtick(o.buf)
   local limit = api.nvim_buf_line_count(o.buf) - 1
   self.first = math.max(0, math.min(o.row, limit))
@@ -411,7 +471,6 @@ function View:show(o)
     if not o.stale and not self.small then
       self.rows, self.overflow =
         text.layout(o, self.first, self.last, columns, self.gutter, self.extra >= self.capacity)
-      if o.approval and #self.rows > self.capacity - self.extra then self.small = true end
       if self.overflow and #o.old > 0 then self.extra = 0 end
       self.capacity = self.capacity - self.extra
     end
@@ -430,6 +489,11 @@ function View:show(o)
   end)
 end
 
+function View:restore_page(page)
+  if not self:current() or not page or page <= 1 or page > self.pages then return end
+  api.nvim_win_call(self.opts.win, function() draw(self, page) end)
+end
+
 function View:resize()
   if not self.opts then return end
   if not self:current() then return self.opts.actions.pause() end
@@ -442,7 +506,7 @@ function View:resize()
   -- change can rewrap any line, so review the new pages from the beginning.
   if self.opts and self.width - self.gutter == columns and offset >= self.capacity then
     local page = math.min(self.pages, math.floor(offset / self.capacity) + 1)
-    api.nvim_win_call(win, function() draw(self, page) end)
+    self:restore_page(page)
   end
 end
 

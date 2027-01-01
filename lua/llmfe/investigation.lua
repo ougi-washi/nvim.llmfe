@@ -50,9 +50,9 @@ function Job:finish(err)
   self.callback(err, self.proposal, ex.refs, self.checked, r)
 end
 
-function Job:show(stage)
+function Job:show(stage, query)
   self.report.stage = stage
-  self.progress(stage, self.ex.refs, self.report)
+  self.progress(stage, self.ex.refs, self.report, query)
 end
 
 local function reviewing(stage) return stage == 'independent_review' or stage == 'self_review' end
@@ -117,8 +117,18 @@ function Job:ask(stage, details)
   self:show(reviewing(stage) and 'reviewing' or stage == 'correct' and 'correcting' or 'generating')
   local req = { id = self.plan.request_id, policy = ex.policy, round = m.rounds, detached = fresh }
   req.lookup = batch and #batch.results > 0 and self.lookup_stage == stage and ex.lookup or nil
-  local start, changed
+  local start, changed, streaming
+  if self.activity then
+    local function output(text, kind)
+      if streaming and not self.finished then self.activity:append(text, kind) end
+    end
+    req.on_output = function(text, kind)
+      if vim.in_fast_event() then return vim.schedule(function() output(text, kind) end) end
+      output(text, kind)
+    end
+  end
   actor:request(self.plan.root, req, function(err, output)
+    streaming = false
     if self.finished then return end
     if changed then return self:refresh() end
     if start then m.model_ms = m.model_ms + report.now() - start end
@@ -129,6 +139,7 @@ function Job:ask(stage, details)
     if err then return self:finish(err) end
     r.capabilities = self.session.caps
     local value, problem = protocol.decode(output)
+    if self.activity then self.activity:answer(value, output) end
     if not value then return self:finish(problem) end
     if value.queries then return self:query(value.queries, stage, details) end
     self:receive(value)
@@ -143,7 +154,8 @@ function Job:ask(stage, details)
       m.prompt_bytes = m.prompt_bytes + usage.bytes
       m.retrieved_bytes = m.retrieved_bytes + usage.context
       m.peak_retrieved_bytes = math.max(m.peak_retrieved_bytes or 0, usage.context)
-      start = report.now()
+      if self.activity then self.activity:start(stage, self.plan.targets) end
+      start, streaming = report.now(), true
       dispatch()
     end)
   end)
@@ -155,7 +167,7 @@ function Job:query(queries, stage, details)
     if q.op == 'read' or q.op == 'expand' or q.op == 'history' then files[q.path] = true end
   end
   local count = vim.tbl_count(files)
-  self:show(count == 0 and 'searching' or ('reading %d file%s'):format(count, count == 1 and '' or 's'))
+  self:show(count == 0 and 'searching' or ('reading %d file%s'):format(count, count == 1 and '' or 's'), queries[1])
   self.ex:query(queries, { reader = stage, replaying = self.replaying }, function(err)
     if err then return self:finish(err) end
     self.asked = {}
@@ -292,9 +304,9 @@ function Job:expand(items)
     function(pending, problem)
       if not pending then return self:finish(problem) end
       self.report.stage = 'approval'
-      self.approve(items, function(yes)
+      self.approve(items, function(yes, reason)
         if self.finished then return end
-        if not yes then return self:finish('scope') end
+        if not yes then return self:finish(reason or 'scope') end
         ex.project:run(function()
           if not ex.project:index() or ex.project.policy ~= ex.policy then return nil, 'context' end
           return grounding.approve(ex.project, self.plan, pending)
@@ -306,7 +318,7 @@ function Job:expand(items)
           self.proposal, self.checked = nil, nil
           self:ask('generate', { approved = items })
         end)
-      end)
+      end, pending)
     end)
 end
 
@@ -324,7 +336,7 @@ function Job:investigate_impact()
     if #queries == 0 then return self:verify() end
     local parsed = protocol.decode({ queries = queries })
     if not parsed then return self:finish('schema') end
-    self:show('searching')
+    self:show('searching', parsed.queries[1])
     ex:query(parsed.queries, { optional = true, reader = 'impact', positions = positions }, function(err)
       if err and err ~= 'context' then return self:finish(err) end
       if ex.policy ~= ex.project.policy then return self:finish('context') end
@@ -492,10 +504,10 @@ function Job:refresh()
   self:collect()
 end
 
-function M.start(config, session, origin, plan, revision, progress, cb, approve)
+function M.start(config, session, origin, plan, revision, progress, cb, approve, activity)
   local job = setmetatable({
     config = config, session = session, actor = session, plan = plan, revision = revision, origin = origin,
-    progress = progress, callback = cb, approve = approve, started = report.now(), failed = {},
+    progress = progress, callback = cb, approve = approve, activity = activity, started = report.now(), failed = {},
     report = report.new(plan.request_id), asked = {}, assumptions = {},
   }, Job)
   job:collect()

@@ -15,14 +15,21 @@ vim.system = function(...)
 end
 local count = 0
 local function send(adapter, prompt)
-  local result = {}
+  local result = { text = '', commentary = '' }
   -- IDs are local to the caller. Different adapters can submit the same one.
   local request = { id = 1, prompt = prompt, system = 'json', schema = { type = 'object' } }
+  request.on_output = function(text, kind)
+    local field = kind or 'text'
+    result[field] = result[field] .. text
+  end
   adapter.request(request, function(err, output, id)
     assert(not result.order, 'duplicate callback')
     count = count + 1
     result.order, result.err, result.id = count, err, id
-    if output then result.data = vim.json.decode(output) end
+    if output then
+      result.data = vim.json.decode(output)
+      result.output = output
+    end
   end)
   return result
 end
@@ -30,8 +37,10 @@ local function await(result, expected)
   assert(vim.wait(3000, function() return result.order end, 5), 'timeout: ' .. expected)
   if result.err then
     assert(result.err == expected, vim.inspect(result))
+    assert(result.text == '' and result.commentary == '')
   else
     assert(result.data.prompt == expected and result.data.thread == result.id, vim.inspect(result))
+    assert(result.text == result.output and result.commentary == 'working', vim.inspect(result))
   end
   return result
 end

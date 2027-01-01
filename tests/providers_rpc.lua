@@ -111,8 +111,16 @@ cancel_and_compact(c)
 cancel_and_replace(c)
 c:stop()
 c = adapter('codex', { id = 'codex-test' })
-local err, answer = run(c, 1)
+local message, commentary
+local err, answer = await(function(cb)
+  local query = req(1)
+  query.on_output = function(text, kind)
+    if kind == 'commentary' then commentary = text else message = text end
+  end
+  c.request(query, cb)
+end)
 assert(not err and vim.json.decode(answer).sequence == 11)
+assert(message == answer and commentary == 'ignore')
 assert(run(c, 2, 'approval') == 'permission')
 c:stop()
 check_error('codex', { model = 'unknown' }, 'model')
@@ -232,6 +240,71 @@ local function reply(result)
   if not result then return { 'HTTP/1.1 204 No Content\r\n\r\n' } end
   local body = vim.json.encode(result)
   return { 'HTTP/1.1 200 OK\r\nContent-Len', 'gth: ' .. #body .. '\r\n\r\n', body:sub(1, 2), body:sub(3) }
+end
+do
+  local model = require('llmfe.providers.local').new()
+  model.start({ url = url })
+  local scenario, pieces
+  local function event(delta, reason)
+    return 'data: ' .. vim.json.encode({ choices = { {
+      index = 0, delta = delta, finish_reason = reason or vim.NIL,
+    } } }) .. '\r\n\r\n'
+  end
+  mock = function(raw)
+    if raw:match('GET /test/models ') then return reply({ data = { { id = 'test' } } }) end
+    local payload = vim.json.decode(raw:match('\r\n\r\n(.*)$'))
+    assert(payload.stream == true)
+    if scenario == 'json' then
+      return reply({ choices = { { finish_reason = 'stop', message = { content = 'answer' } } } })
+    end
+    local data = ': heartbeat\r\n\r\n' .. event({ reasoning_content = 'private' }) .. event({ content = 'λ' })
+    if scenario == 'large' then
+      data = event({ content = long }, 'stop')
+    elseif scenario == 'tool' then
+      data = data .. event({ tool_calls = { { name = 'denied' } } })
+    elseif scenario == 'malformed' then
+      data = data .. 'data: !\r\n\r\n'
+    elseif scenario ~= 'partial' and scenario ~= 'cancel' then
+      data = data .. event({ content = '好' }) .. event({}, scenario == 'length' and 'length' or 'stop')
+    end
+    if scenario ~= 'cancel' then data = data .. 'data: [DONE]\r\n\r\n' end
+    local header = scenario == 'length-body' and ('Content-Length: ' .. #data) or 'Transfer-Encoding: chunked'
+    if scenario ~= 'length-body' then data = ('%x\r\n%s\r\n'):format(#data, data) end
+    local chunks = { 'HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\n' .. header .. '\r\n\r\n' }
+    local step = scenario == 'large' and 65536 or 1
+    for i = 1, #data, step do chunks[#chunks + 1] = data:sub(i, i + step - 1) end
+    return chunks
+  end
+  local function stream(mode)
+    scenario, pieces = mode, {}
+    local problem, answer = await(function(cb)
+      local query = req(1)
+      query.on_output = function(text)
+        if not vim.in_fast_event() then pieces[#pieces + 1] = text end
+      end
+      model.request(query, cb)
+      if mode == 'cancel' then
+        assert(vim.wait(1000, function() return #pieces > 0 end))
+        model.cancel(1)
+      end
+    end)
+    return problem, answer, table.concat(pieces)
+  end
+  for _, mode in ipairs({ 'chunked', 'length-body' }) do
+    local err, answer, text = stream(mode)
+    assert(not err and answer == 'λ好' and text == answer, vim.inspect({ err, answer, text }))
+  end
+  assert(stream('tool') == 'permission')
+  assert(stream('malformed') == 'json')
+  assert(stream('partial') == 'turn')
+  assert(stream('length') == 'turn')
+  assert(stream('cancel') == 'cancelled' and table.concat(pieces) == 'λ')
+  local problem, output, text = stream('large')
+  assert(not problem and output == long and text == long)
+  local err, answer = stream('json')
+  assert(not err and answer == 'answer')
+  model.stop()
+  print('ok - local SSE, fragmented UTF-8, stop validation, tool denial, cancellation + JSON fallback')
 end
 mock = function(raw)
   local method, path = raw:match('^(%u+) /api/(%S+) HTTP')

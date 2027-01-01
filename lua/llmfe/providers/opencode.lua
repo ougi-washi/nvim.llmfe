@@ -56,12 +56,33 @@ local function new_server()
     local child = server.proc
     if not child then return end
     if server.cancel then server.cancel() end
+    if server.events then server.events() end
+    server.events = nil
     server.proc, server.url, server.headers, server.cancel = nil, nil, nil, nil
     child:stop()
     -- Callbacks can immediately retry against a replacement server.
     for _, client in ipairs(vim.tbl_keys(server.clients)) do
       if client.proc == child then client.disconnect(reason) end
     end
+  end
+
+  -- One read-only event stream for the private server, shared by all
+  -- forks. Its availability never gates submission or final validation.
+  function server.subscribe()
+    if server.events then return end
+    local child = server.proc
+    server.events = http.request({
+      url = server.url .. '/api/event',
+      headers = server.headers,
+      method = 'GET',
+      on_event = function(event)
+        if server.proc ~= child or type(event.data) ~= 'table' then return end
+        local owner = server.sessions[event.data.sessionID]
+        if owner then owner.event(event.type, event.data) end
+      end,
+    }, function()
+      if server.proc == child then server.events = nil end
+    end)
   end
 
   function server.release(client)
@@ -161,6 +182,12 @@ local function adapter(server)
   local job, queued, cancel_http
   local serial = 0
 
+  local function output(owner, text)
+    if type(text) ~= 'string' then return end
+    owner.bytes = (owner.bytes or 0) + #text
+    process.output(owner.request, text)
+  end
+
   local function finish(err, value)
     local old, id = job, session
     if not old then return end
@@ -168,6 +195,9 @@ local function adapter(server)
     job = nil
     if old.cancelled then
       err, value = 'cancelled', nil
+    elseif not err and value and old.request.on_output and (old.bytes or 0) < #value then
+      -- The message endpoint may win the race with the final SSE chunk.
+      output(old, value:sub((old.bytes or 0) + 1))
     end
     if queued then
       local next_job = queued
@@ -234,12 +264,37 @@ local function adapter(server)
     end)
   end
 
+  -- The event stream can run ahead of the HTTP acknowledgement. Keep
+  -- deltas private until the exact user message and assistant step match.
+  function client.event(kind, data)
+    if not job or not job.submitted or job.compact or job.cancelled or not job.request.on_output then return end
+    if kind == 'session.inbox.delivered' then
+      job.delivery, job.message, job.early = data.inboxID, nil, nil
+    elseif kind == 'session.step.started' and job.delivery then
+      job.message = data.assistantMessageID
+    elseif kind == 'session.text.delta' and job.message and job.message == data.assistantMessageID
+        and type(data.delta) == 'string' then
+      if not job.admitted then
+        job.early = job.early or {}
+        job.early[#job.early + 1] = data.delta
+      elseif job.delivery == job.admitted then
+        output(job, data.delta)
+      end
+    end
+  end
+
   local function wait(result, err)
     if err then return finish(err) end
     local id = result.data.id
     if not valid_id(id) then return disconnect('protocol') end
-    job.admitted = true
+    job.admitted = id
     if job.cancelled then return interrupt() end
+    if job.early and job.delivery == id then
+      local owner = job
+      output(job, table.concat(job.early))
+      if job ~= owner or owner.cancelled then return end
+    end
+    job.early = nil
     api('POST', 'experimental/session/' .. session .. '/wait', nil, function(_, wait_err)
       if wait_err then return disconnect(wait_err) end
       local path = 'session/' .. session .. '/message'
@@ -270,6 +325,7 @@ local function adapter(server)
   local function submit()
     if job.cancelled then return finish('cancelled') end
     local req = job.request
+    if req.on_output then server.subscribe() end
     local text = table.concat({ req.system, vim.json.encode({ schema = req.schema }), req.prompt }, '\n')
     job.submitted = true
     api('POST', 'session/' .. session .. '/prompt', { text = text }, wait)
@@ -357,6 +413,7 @@ local function adapter(server)
 
   function client.ready()
     if job.cancelled then return finish('cancelled') end
+    if job.request.on_output then server.subscribe() end
     if model or (not config.model and not config.effort) then return open_session() end
     discover()
   end

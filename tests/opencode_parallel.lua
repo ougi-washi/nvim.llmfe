@@ -16,6 +16,11 @@ end
 -- A real stdio process, with a deterministic HTTP barrier. Both prompts must
 -- arrive before either wait can finish, even during cold startup.
 local sessions, waiting, interrupted, results = {}, {}, {}, {}
+local events, streams = {}, {}
+local function emit(id, kind, data)
+  data.sessionID = id
+  events[#events].on_event({ type = 'session.' .. kind, data = data })
+end
 http.request = function(req, callback)
   local path = assert(req.url:match('/api/(.+)'))
   local id = path:match('session/(%w+)')
@@ -27,6 +32,9 @@ http.request = function(req, callback)
   end
   if path == 'info' then
     reply({ version = '2.6.4' })
+  elseif path == 'event' then
+    events[#events + 1] = req
+    return function() req.closed = true end
   elseif path == 'session' then
     local session = req.body
     assert(session.permissions[1].effect == 'deny')
@@ -37,6 +45,16 @@ http.request = function(req, callback)
     reply({ data = sessions[id] })
   elseif path:match('/prompt$') then
     sessions[id].prompt = req.body.text:match('([^\n]+)$')
+    -- All forks deliberately share message IDs. Emit a replay, private
+    -- metadata, then output for the new turn before the prompt reply.
+    emit(id, 'inbox.delivered', { inboxID = 'previous' })
+    emit(id, 'step.started', { assistantMessageID = 'old' })
+    emit(id, 'text.delta', { assistantMessageID = 'old', delta = 'stale' })
+    emit(id, 'inbox.delivered', { inboxID = 'msg' })
+    emit(id, 'step.started', { assistantMessageID = 'reply' })
+    emit(id, 'reasoning.delta', { assistantMessageID = 'reply', delta = 'private' })
+    emit(id, 'text.delta', { assistantMessageID = 'old', delta = 'late' })
+    emit(id, 'text.delta', { assistantMessageID = 'reply', delta = sessions[id].prompt:sub(1, 1) })
     reply({ data = { id = 'msg' } })
   elseif path:match('/wait$') then
     waiting[sessions[id].prompt] = { id = id, release = reply }
@@ -54,7 +72,9 @@ http.request = function(req, callback)
   return function() cancelled = true end
 end
 local function send(a, key)
-  a.request({ id = key, prompt = key, system = 'json', schema = {} }, function(err, value, id)
+  streams[key] = ''
+  local function observe(text) streams[key] = streams[key] .. text end
+  a.request({ id = key, prompt = key, system = 'json', schema = {}, on_output = observe }, function(err, value, id)
     assert(not results[key])
     results[key] = { err = err, value = value, id = id }
   end)
@@ -69,10 +89,16 @@ send(first, 'one')
 send(second, 'two')
 await(function() return waiting.one and waiting.two end)
 assert(#children == 1 and waiting.one.id ~= waiting.two.id)
+assert(#events == 1 and streams.one == 'o' and streams.two == 't')
+emit(waiting.two.id, 'text.delta', { assistantMessageID = 'reply', delta = 'w' })
+assert(streams.two == 'tw' and streams.one == 'o')
 waiting.two.release()
 await(function() return results.two end)
 assert(results.two.value == 'two' and not results.one)
+assert(streams.two == 'two')
 first.cancel('one')
+emit(waiting.one.id, 'text.delta', { assistantMessageID = 'reply', delta = 'ignore' })
+assert(streams.one == 'o')
 await(function() return results.one end)
 assert(results.one.err == 'cancelled' and interrupted[waiting.one.id])
 first.stop()
@@ -89,14 +115,15 @@ assert(interrupted[waiting.three.id] and results.three.err == 'stopped')
 waiting.four.release()
 await(function() return results.four end)
 assert(results.four.value == 'four')
+assert(streams.four == 'four' and not events[1].closed)
 second.stop()
-assert(not children[1]:alive())
+assert(not children[1]:alive() and events[1].closed)
 local last = fork()
 last.start(opts)
 send(last, 'last')
 await(function() return waiting.last end)
-assert(#children == 2)
+assert(#children == 2 and #events == 2)
 last.stop()
-assert(not children[2]:alive())
+assert(not children[2]:alive() and events[2].closed)
 vim.fn.delete(tmp, 'rf')
 print('ok - parallel OpenCode sessions, cancellation and shared server lifetime')

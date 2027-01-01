@@ -62,8 +62,12 @@ end
 local function split(target, result, hunks)
   local old, new = lines(target.text), lines(result)
   if target.linewise and result == '' then new = {} end
-  if target.revision then
-    hunks[#hunks + 1] = hunk(target, 0, old, new)
+  -- Leaving only the two unselected edges is one character replacement.
+  -- Splitting at a blank line would leave two indistinguishable gaps.
+  if target.revision or not target.linewise and result == '' then
+    local change = hunk(target, 0, old, new)
+    if not target.linewise then change.byte = 0 end
+    hunks[#hunks + 1] = change
     return
   end
   local changes = vim.text.diff(target.text .. '\n', #new == 0 and '' or result .. '\n', {
@@ -71,15 +75,26 @@ local function split(target, result, hunks)
     ctxlen = 0,
     algorithm = 'histogram',
   })
-  for _, change in ipairs(changes) do
-    local a, n, b, m = unpack(change)
+  local i = 1
+  while i <= #changes do
+    local a, n, b, m = unpack(changes[i])
     -- For a zero-size range the index points *between* lines.
-    local offset = n == 0 and a or a - 1
+    local offset, start = n == 0 and a or a - 1, m == 0 and b or b - 1
+    i = i + 1
+    -- Character selections own the newline at each outer edge. Two
+    -- changes separated by a single empty row can therefore share a
+    -- byte boundary. Keep that boundary in one reversible replacement.
+    while not target.linewise and changes[i] do
+      local x, removed, _, added = unpack(changes[i])
+      local next_start = removed == 0 and x or x - 1
+      if next_start ~= offset + n + 1 or old[next_start] ~= '' then break end
+      n, m = n + 1 + removed, m + 1 + added
+      i = i + 1
+    end
     local change = hunk(
-      target,
-      offset,
-      n == 0 and {} or vim.list_slice(old, a, a + n - 1),
-      m == 0 and {} or vim.list_slice(new, b, b + m - 1)
+      target, offset,
+      n == 0 and {} or vim.list_slice(old, offset + 1, offset + n),
+      m == 0 and {} or vim.list_slice(new, start + 1, start + m)
     )
     if not target.linewise then character_edges(change, old) end
     hunks[#hunks + 1] = change

@@ -104,6 +104,12 @@ function M.setup(options)
     function() editor:forget() end,
     { desc = 'Forget project memory' }
   )
+  vim.api.nvim_create_user_command('LLMFEChanges', function()
+    editor:inspect('changes')
+  end, { desc = 'Inspect changes and revisit decisions' })
+  vim.api.nvim_create_user_command('LLMFEHistory', function()
+    editor:inspect('history')
+  end, { desc = 'Inspect project requests and model output' })
   vim.api.nvim_create_user_command('LLMFEContext', function()
     local rows = {}
     for _, ref in ipairs(M.context()) do
@@ -123,7 +129,7 @@ end
 
 function M.report()
   if not editor then return {} end
-  local root = require('llmfe.scope').root(vim.api.nvim_get_current_buf(), editor.config)
+  local root = editor:root()
   local edit = editor:current()
   local h = edit.phase == 'review' and edit.hunks and edit.hunks[edit.index]
   local live = edit.origin and edit.origin.root == root
@@ -133,7 +139,7 @@ end
 
 function M.rollback()
   if not editor then return nil, 'empty' end
-  local root = require('llmfe.scope').root(vim.api.nvim_get_current_buf(), editor.config)
+  local root = editor:root()
   local undo = editor.rollbacks[root]
   if not undo then return nil, 'empty' end
   local ok, err = undo()
@@ -146,7 +152,7 @@ end
 
 function M.context()
   if not editor then return {} end
-  local root = require('llmfe.scope').root(vim.api.nvim_get_current_buf(), editor.config)
+  local root = editor:root()
   local edit = editor:current()
   if edit.origin and edit.origin.root == root then return vim.deepcopy(edit.refs or {}) end
   return vim.deepcopy(editor.reports[root] or {})
@@ -156,6 +162,11 @@ function M.status()
   if not editor then return { phase = 'idle' } end
   local edit = editor:current()
   local h = edit.hunks and edit.hunks[edit.index]
+  local activity
+  if edit.activity and edit.origin and (edit.origin.buf == vim.api.nvim_get_current_buf()
+      or edit.origin.root == editor:root()) then
+    activity = edit.activity:visible()
+  end
   local running, ready, compacting = 0, 0, false
   for _, item in ipairs(editor.edits) do
     if item.phase == 'generating' then running = running + 1 end
@@ -167,8 +178,12 @@ function M.status()
     running = running,
     ready = ready,
     checking = vim.tbl_count(editor.checks),
-    index = edit.index,
-    total = edit.hunks and #edit.hunks or 0,
+    index = edit.approval and edit.approval.index or edit.index,
+    total = edit.approval and #edit.approval.items or edit.hunks and #edit.hunks or 0,
+    decision = h and h.decision,
+    accepted = edit.applied or 0,
+    rejected = edit.decisions and #edit.decisions - edit.applied or 0,
+    activity = activity,
     key = editor.config.key_hint,
     variant = h and h.variant,
     variants = h and #h.variants,

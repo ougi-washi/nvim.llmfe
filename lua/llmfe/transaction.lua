@@ -46,27 +46,28 @@ end
 
 local function pending(edit, tx)
   local changes, report = {}, { files = {} }
-  for i = edit.index, #edit.hunks do
-    local h = edit.hunks[i]
-    local t = h.target
-    local group = tx.files[t.path]
-    local pos
-    if group.current.buf or t.buf then
-      if not h.span then
-        local buf, err = targets.bind(edit.plan, edit.hunks, h, true)
-        if not buf then return nil, err or 'stale' end
+  for i, h in ipairs(edit.hunks) do
+    if not h.decision or i == edit.index then
+      local t = h.target
+      local group = tx.files[t.path]
+      local pos
+      if group.current.buf or t.buf then
+        if not h.span then
+          local buf, err = targets.bind(edit.plan, edit.hunks, h, true)
+          if not buf then return nil, err or 'stale' end
+        end
+        local span, stale = targets.position(h)
+        if not span then return nil, stale end
+        if stale then return nil, 'stale' end
+        pos = span
+      else
+        if group.current.text ~= t.text then return nil, 'stale' end
+        pos = { row = h.offset, col = 0, end_row = h.offset + #h.old, end_col = 0, linewise = true }
       end
-      local span, stale = targets.position(h)
-      if not span then return nil, stale end
-      if stale then return nil, 'stale' end
-      pos = span
-    else
-      if group.current.text ~= t.text then return nil, 'stale' end
-      pos = { row = h.offset, col = 0, end_row = h.offset + #h.old, end_col = 0, linewise = true }
+      local edits = changes[group] or {}
+      edits[#edits + 1] = validation.splice(pos, targets.expected(h), h.variants[h.variant])
+      changes[group] = edits
     end
-    local edits = changes[group] or {}
-    edits[#edits + 1] = validation.splice(pos, h.old, h.variants[h.variant])
-    changes[group] = edits
   end
   for _, group in ipairs(tx.ordered) do
     local after, err = group.current.text, nil
@@ -99,13 +100,12 @@ end
 local function lost_partner(edit, tx, h)
   for _, members in ipairs(h.links or {}) do
     for _, i in ipairs(members) do
-      if i >= edit.index then break end
       local prior = edit.hunks[i]
-      if prior.applied and tx.files[prior.target.path].manual then
-        local span = range.position(prior.applied)
-        if not span then return true end
+      if prior ~= h and prior.decision == 'accepted' and tx.files[prior.target.path].manual then
+        local span, stale = targets.position(prior)
+        if not span or stale then return true end
         local ok, current = pcall(range.read, span)
-        if not ok or not vim.deep_equal(current, prior.variants[prior.variant]) then return true end
+        if not ok or not vim.deep_equal(current, targets.expected(prior)) then return true end
       end
     end
   end
@@ -117,10 +117,11 @@ function M.check(edit)
   if not ok then return nil, err end
   local h = edit.hunks[edit.index]
   if tx.variant ~= h.variants[h.variant] then
-    if #h.variants > 1 or h.rebased then
+    if h.decision == 'rejected' or tx.reconsidering or #h.variants > 1 or h.rebased then
       validation.relate(edit.hunks, edit.plan.evidence)
       tx.dirty = true
     end
+    tx.reconsidering = h.decision ~= nil
     tx.variant = h.variants[h.variant]
   end
   if h.stale or lost_partner(edit, tx, h) then return nil, 'stale' end
@@ -142,24 +143,45 @@ function M.fingerprints(edit, h)
     group.current and group.current.fingerprint
 end
 
+-- These options can dirty a file without moving its changedtick. Never
+-- clear a user's format change when reverting just the reviewed text.
+local function format(buf)
+  local b = vim.bo[buf]
+  return { b.fileformat, b.fileencoding, b.bomb, b.endofline, b.fixendofline }
+end
+
 function M.decide(edit, accept)
   local tx = state(edit)
-  if not accept then
-    if tx.syntax or edit.config.semantic then tx.dirty = true end
+  local h = edit.hunks[edit.index]
+  local revert = not accept and h.decision == 'accepted'
+  if not accept and not revert then
+    tx.dirty = true
+    h.decision, h.committed = 'rejected', h.variant
     return true
   end
-  local ok, err = M.check(edit)
+  local ok, err
+  if revert then
+    ok, err = refresh(edit, tx)
+  else
+    ok, err = M.check(edit)
+  end
   if not ok then return nil, err end
-  local h = edit.hunks[edit.index]
   local group = tx.files[h.target.path]
   local modified = vim.bo[h.target.buf].modified
-  ok, err = targets.apply(edit.plan, edit.hunks, edit.index)
+  local original_format = group.format or format(h.target.buf)
+  ok, err = targets.apply(edit.plan, edit.hunks, edit.index, revert and h.old or h.variants[h.variant])
   if not ok then return nil, err end
-  if not group.original then group.original, group.modified = group.current, modified end
+  h.decision, h.committed = accept and 'accepted' or 'rejected', h.variant
+  if revert then tx.dirty = true end
+  if not group.original then group.original, group.modified, group.format = group.current, modified, original_format end
   local live = targets.source(edit.plan, group.target)
   if live then
     group.current = live
-    if tx.syntax and edit.index < #edit.hunks then
+    if revert and not group.manual and not group.modified and not group.written
+        and live.text == group.original.text and vim.deep_equal(group.format, format(h.target.buf)) then
+      vim.bo[h.target.buf].modified = false
+    end
+    if tx.syntax and #edit.decisions < #edit.hunks - 1 then
       local file = validation.file(group.target, group.original, live.text)
       tx.warning = validation.inspect({ files = { file } }, edit.plan, {})
     end
@@ -191,7 +213,8 @@ local function rollback(plan, records)
       if targets.locked(item.target.buf) then return nil, 'readonly' end
     end
     for i, item in ipairs(records) do
-      if not pcall(replace, item.target.buf, item.before, item.clean) then
+      local clean = item.clean and vim.deep_equal(item.format, format(item.target.buf))
+      if not pcall(replace, item.target.buf, item.before, clean) then
         for j = i - 1, 1, -1 do
           local previous = records[j]
           pcall(replace, previous.target.buf, previous.after, false)
@@ -210,10 +233,10 @@ local function inverse(edit, group)
   if not group.manual then return group.original.text end
   local reversed = {}
   for _, h in ipairs(edit.hunks) do
-    if h.applied and h.target.path == group.target.path then
-      local span = range.position(h.applied)
-      if not span then return end
-      reversed[#reversed + 1] = validation.splice(span, h.variants[h.variant], h.old)
+    if h.decision == 'accepted' and h.target.path == group.target.path then
+      local span, stale = targets.position(h)
+      if not span or stale then return end
+      reversed[#reversed + 1] = validation.splice(span, targets.expected(h), h.old)
     end
   end
   return validation.overlay(group.current.text, reversed)
@@ -245,6 +268,7 @@ function M.finish(edit)
         records[#records + 1] = {
           target = { kind = t.kind, path = t.path, buf = t.buf, bind_absent = t.bind_absent },
           revision = live.revision, fingerprint = live.fingerprint, after = live.text, before = before,
+          format = group.format,
           clean = not group.manual and not group.written and not group.modified and vim.bo[t.buf].modified,
         }
       end

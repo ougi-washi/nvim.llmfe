@@ -1,6 +1,7 @@
 -- Pi's new_session inherits the process working directory. Keep it neutral
 -- and stable, with a distinct session ID for each real project.
 local driver = { effort = true, workspace_key = 'pi' }
+local process = require('llmfe.providers.process')
 
 function driver.command(c, req)
   local cfg = c.config
@@ -95,8 +96,11 @@ function driver.activate(c)
 end
 
 function driver.submit(c, req)
+  local job = c.job
   rpc(c, 'prompt', { message = req.prompt }, function(data)
-    if data.disposition ~= 'started' then c:disconnect('turn') end
+    if job ~= c.job then return end
+    if data.disposition ~= 'started' then return c:disconnect('turn') end
+    job.started = true
   end)
 end
 
@@ -118,7 +122,13 @@ function driver.message(c, msg)
   if msg.type == 'tool_execution_start' or msg.type == 'extension_ui_request' then
     return c:disconnect('permission')
   end
-  if msg.type == 'message_end' and msg.message.role == 'assistant' then
+  -- Pi's message events have no request ID. Its prompt acknowledgement
+  -- separates the new request from a draining abort or switched session.
+  if not job.started then return end
+  if msg.type == 'message_update' and (not msg.message or msg.message.role == 'assistant') then
+    local event = msg.assistantMessageEvent
+    if event and event.type == 'text_delta' then process.output(job.req, event.delta) end
+  elseif msg.type == 'message_end' and msg.message.role == 'assistant' then
     local result = {}
     for _, part in ipairs(msg.message.content) do
       if part.type == 'toolCall' then return c:disconnect('permission') end

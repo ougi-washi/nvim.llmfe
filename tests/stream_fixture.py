@@ -18,6 +18,7 @@ if kind == "pi":
     assert all(flag in argv for flag in ("--no-mcp", "--no-tools", "--no-extensions", "--no-context-files"))
     assert argv[argv.index("--mode") + 1] == "rpc"
 elif kind == "claude":
+    assert "--include-partial-messages" in argv
     assert "--tools=" in argv and "--strict-mcp-config" in argv and "--safe-mode" in argv
     assert "--json-schema" in argv and "--input-format" in argv and "--output-format" in argv
 elif kind == "gemini":
@@ -74,8 +75,16 @@ for line in sys.stdin:
             "compact": {"summary": "summary"},
             "prompt": {"disposition": "started"},
         }
+        if command == "prompt":
+            send(type="message_update", assistantMessageEvent={"type": "text_delta", "delta": "stale"})
         send(type="response", command=command, success=True, data=data.get(command, {}), id=m["id"])
         if command == "prompt":
+            for event, delta in [
+                ("thinking_delta", "private"),
+                ("text_delta", payload[:3]),
+                ("text_delta", payload[3:]),
+            ]:
+                send(type="message_update", assistantMessageEvent={"type": event, "delta": delta})
             send(
                 type="message_end",
                 message={
@@ -118,6 +127,30 @@ for line in sys.stdin:
                 session_id=sid,
                 model="claude-sonnet-4-6",
             )
+
+            def stream(event, **extra):
+                send(type="stream_event", session_id=sid, event=event, **extra)
+
+            stream(dict(type="message_start"))
+            for index, (block, deltas) in enumerate([
+                (dict(type="text"), [dict(type="text_delta", text="progress")]),
+                (dict(type="thinking"), [dict(type="thinking_delta", thinking="private")]),
+                (dict(type="tool_use", name="unrelated"), [dict(type="input_json_delta", partial_json="private")]),
+                (dict(type="tool_use", name="StructuredOutput"), [
+                    dict(type="input_json_delta", partial_json=payload[:3]),
+                    dict(type="input_json_delta", partial_json=payload[3:]),
+                ]),
+            ]):
+                stream(dict(type="content_block_start", index=index, content_block=block))
+                for delta in deltas:
+                    send(
+                        type="stream_event",
+                        session_id="stale",
+                        event=dict(type="content_block_delta", index=index, delta=delta),
+                    )
+                    stream(dict(type="content_block_delta", index=index, delta=delta), parent_tool_use_id="child")
+                    stream(dict(type="content_block_delta", index=index, delta=delta))
+                stream(dict(type="content_block_stop", index=index))
             send(type="result", subtype="success", structured_output=answer, session_id=sid)
     elif m["method"] == "initialize":
         assert not m["params"]["clientCapabilities"].get("terminal")

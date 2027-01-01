@@ -233,6 +233,7 @@ function Server:receive(msg)
   if not job.pieces or job.cancelled then return end
   if update.sessionUpdate == 'agent_message_chunk' and update.content.type == 'text' then
     table.insert(job.pieces, update.content.text)
+    process.output(job.req, update.content.text)
   end
 end
 

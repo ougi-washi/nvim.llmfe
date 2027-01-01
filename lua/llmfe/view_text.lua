@@ -1,6 +1,26 @@
 local M = {}
 local width = vim.fn.strdisplaywidth
 
+function M.decision(choice)
+  if choice == 'accepted' then return '✓', 'Added' end
+  if choice == 'rejected' then return '✗', 'Removed' end
+  return '●', 'DiagnosticInfo'
+end
+
+function M.trailing(text, cells)
+  if cells < 1 then return '' end
+  if width(text) <= cells then return text end
+  local n = vim.fn.strchars(text, true)
+  local lo, hi = math.max(0, n - cells), n
+  local room = cells - width('…')
+  while lo < hi do
+    local mid = math.floor((lo + hi) / 2)
+    local suffix = vim.fn.strcharpart(text, mid, n - mid, true)
+    if width(suffix) <= room then hi = mid else lo = mid + 1 end
+  end
+  return room >= 0 and '…' .. vim.fn.strcharpart(text, lo, n - lo, true) or ''
+end
+
 -- Token offsets are byte positions, just like extmark columns.
 local function tokens(s)
   local words, offsets, pos = {}, { 0 }, 1
@@ -106,8 +126,20 @@ end
 function M.layout(o, first, last, columns, gutter, overflow)
   local rows, added = {}, {}
   if o.approval then
-    wrap(rows, { { o.approval, 'DiagnosticWarn' } }, columns, gutter, '+', 'DiagnosticWarn')
-    return rows, false
+    local source = o.approval
+    wrap(rows, { { 'scope  ' .. source.label, 'DiagnosticWarn' } }, columns, gutter, '?', 'DiagnosticWarn')
+    for _, line in ipairs(o.old) do
+      if width(line) > columns then overflow = true break end
+    end
+    for i, line in ipairs(source.lines) do
+      if #o.old > 0 and not overflow then
+        rows[#rows + 1] = { row = first + i - 1 }
+      else
+        local number = tostring(source.first + i - 1) .. '  '
+        wrap(rows, { { number, 'LineNr' }, { line, 'LlmfeScope' } }, columns, gutter, '▏', 'DiagnosticWarn')
+      end
+    end
+    return rows, overflow
   end
   local prefix, suffix, replacement = '', '', o.new
   if not o.linewise then
@@ -128,7 +160,7 @@ function M.layout(o, first, last, columns, gutter, overflow)
     local left, right = changes(old, new)
     local head = i == 1 and prefix or ''
     if old then
-      if overflow then
+      if overflow or o.applied then
         local parts = segments(old, left, 'DiffDelete', head, i == #o.old and suffix or '')
         wrap(rows, parts, columns, gutter, '−', 'Removed')
       else
@@ -136,8 +168,12 @@ function M.layout(o, first, last, columns, gutter, overflow)
       end
     end
     if new then
-      local parts = segments(new, right, 'DiffAdd', head, i == #replacement and suffix or '')
-      wrap(added, parts, columns, gutter, '+', 'Added')
+      if o.applied and not overflow then
+        added[#added + 1] = { row = first + i - 1, col = #head, len = #new, words = right }
+      else
+        local parts = segments(new, right, 'DiffAdd', head, i == #replacement and suffix or '')
+        wrap(added, parts, columns, gutter, '+', 'Added')
+      end
     end
   end
   return vim.list_extend(rows, added), overflow
@@ -156,12 +192,23 @@ function M.hint(o, page, pages, gutter, columns)
   end
   if o.stale then
     add('! stale', 'DiagnosticWarn')
-    add(o.key .. ' ↻', 'DiagnosticInfo')
+    if o.decision ~= 'accepted' then add(o.key .. ' ↻', 'DiagnosticInfo') end
   else
     -- Reserve the decision keys first, even in an eight-cell split.
-    add(o.readonly and '↵ 🔒' or '↵ ✓', o.readonly and 'DiagnosticWarn' or 'Added')
-    add('⌫ ✗', 'Removed')
-    if o.approval then add('+ scope', 'DiagnosticWarn', 1) end
+    if o.decision == 'accepted' and columns >= width('↵ keep  ⌫ undo') then
+      add(o.applied and '↵ keep' or o.readonly and '↵ 🔒' or '↵ ✓', 'Added')
+      add(o.readonly and '⌫ 🔒' or '⌫ undo', o.readonly and 'DiagnosticWarn' or 'Removed')
+    elseif o.approval and columns >= width('Enter allow  ⌫ stop') then
+      add('Enter allow', 'Added')
+      add('⌫ stop', 'Removed')
+    else
+      add(o.readonly and '↵ 🔒' or '↵ ✓', o.readonly and 'DiagnosticWarn' or 'Added')
+      add('⌫ ✗', 'Removed')
+    end
+    if o.decision then
+      local sign, hl = M.decision(o.decision)
+      add(sign, hl, 1)
+    end
     if o.issue then add(o.issue, 'DiagnosticWarn', 1) end
     add(o.index .. '/' .. o.total, 'Title', 1)
     local before_page = #fields + 1
@@ -173,9 +220,13 @@ function M.hint(o, page, pages, gutter, columns)
       add('Tab ' .. circled(o.variant) .. '/' .. circled(o.variants), 'Special', before_page)
     end
     if not o.approval then add(o.key .. ' ↻', 'DiagnosticInfo', before_page) end
-    add('Esc ⏸', 'Comment')
   end
-  local gap = (used + 3 * (#fields - 1) + gutter <= columns) and '   ' or ' '
+  if o.actions.move and o.total > 1 then add('Alt↑↓', 'Special') end
+  if o.actions.changes then add('Alt← list', 'Special') end
+  if o.actions.history then add('Alt→ output', 'Special') end
+  add('Esc ⏸', 'Comment')
+  local space = o.actions.history and '  ' or '   '
+  local gap = (used + #space * (#fields - 1) + gutter <= columns) and space or ' '
   local indent = math.min(gutter, columns - used - #gap * (#fields - 1))
   for i, f in ipairs(fields) do
     f[1] = (i == 1 and (' '):rep(indent) or gap) .. f[1]

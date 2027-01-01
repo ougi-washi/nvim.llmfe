@@ -1,5 +1,11 @@
 local http = require('llmfe.providers.http')
+local process = require('llmfe.providers.process')
 local M = {}
+
+local function calls_tool(message)
+  return type(message.tool_calls) == 'table' and next(message.tool_calls) ~= nil
+    or type(message.function_call) == 'table'
+end
 
 function M.new()
   local a, cfg, url, model, job = { fork = M.new }
@@ -15,12 +21,13 @@ function M.new()
     old.cb(err, proposal)
   end
 
-  local function api(path, body, cb)
+  local function api(path, body, cb, on_event)
     local owner = job
     owner.cancel = http.request({
       method = body and 'POST' or 'GET',
       url = url .. path,
       body = body,
+      on_event = on_event,
     }, function(err, response)
       if job ~= owner then return end
       if err then return finish(err) end
@@ -58,9 +65,26 @@ function M.new()
       messages[3] = { role = 'assistant', content = req.lookup }
       messages[4] = { role = 'user', content = vim.json.encode({ results = results }) }
     end
+    local parts, stopped = {}
+    local function event(result)
+      if result.error and result.error ~= vim.NIL then return 'turn' end
+      local choice = result.choices[1]
+      if not choice then return end -- Some servers include a final usage record.
+      if stopped or choice.index and choice.index ~= 0 then return 'turn' end
+      local delta = choice.delta or {}
+      if calls_tool(delta) then return 'permission' end
+      if choice.finish_reason and choice.finish_reason ~= vim.NIL then
+        if choice.finish_reason ~= 'stop' then return 'turn' end
+        stopped = true
+      end
+      if type(delta.content) == 'string' then
+        parts[#parts + 1] = delta.content
+        process.output(req, delta.content)
+      end
+    end
     api('/chat/completions', {
       model = model,
-      stream = false,
+      stream = type(req.on_output) == 'function',
       temperature = 0,
       reasoning_effort = cfg.effort,
       messages = messages,
@@ -69,15 +93,18 @@ function M.new()
         json_schema = { name = 'editor_proposals', strict = schema == req.schema, schema = schema },
       },
     }, function(result)
+      if not result then
+        if not stopped or #parts == 0 then return finish('turn') end
+        return finish(nil, table.concat(parts))
+      end
+      -- A server can still choose a single JSON response instead of SSE.
       local choice = result.choices[1]
       if choice.finish_reason ~= 'stop' or type(choice.message.content) ~= 'string' then
         return finish('turn')
       end
-      if type(choice.message.tool_calls) == 'table' and #choice.message.tool_calls > 0 then
-        return finish('permission')
-      end
+      if calls_tool(choice.message) then return finish('permission') end
       finish(nil, choice.message.content)
-    end)
+    end, req.on_output and event)
   end
 
   function a.request(req, cb)

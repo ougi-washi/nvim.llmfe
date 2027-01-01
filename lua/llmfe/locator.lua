@@ -20,7 +20,16 @@ local function ready(edit)
   -- Unopened targets have a snapshot offset. Wait for deliberate navigation
   -- before loading a file or creating a proposed new buffer.
   local target = h and point(h.span, h.target.path, h.offset)
-  local count = h and #edit.hunks - edit.index + 1 or 1
+  local count = h and math.max(1, #edit.hunks - #edit.decisions) or 1
+  if edit.approval then
+    local a = edit.approval
+    local source = a.snapshots[a.index]
+    target = {
+      buf = require('llmfe.scope').loaded(vim.fs.joinpath(edit.plan.root, source.path)),
+      row = source.line - 1, path = vim.fs.basename(source.path),
+    }
+    count = #a.items - a.index + 1
+  end
   local next_mark = { origin = origin, target = target, count = count, issue = edit.issue }
   if not vim.deep_equal(next_mark, edit.locator) then
     edit.locator = next_mark
@@ -50,7 +59,7 @@ function M.refresh(workspace)
   end
   local parts = {}
   if workspace.failure then parts[#parts + 1] = '! ' .. workspace.failure.reason .. '  :LLMFEReport' end
-  if running > 0 then parts[#parts + 1] = '⠹ ' .. running end
+  if running > 0 then parts[#parts + 1] = '⠹ ' .. running .. ' active' end
   if empty > 0 then parts[#parts + 1] = '∅ 0' end
   if failed > 0 then parts[#parts + 1] = failed == 1 and error_text or '! ' .. failed end
   if oldest then parts[#parts + 1] = '◆ ' .. count .. '  ' .. location .. ' ↗' end

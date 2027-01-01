@@ -1,4 +1,5 @@
 local driver = { effort = true, structured = true }
+local process = require('llmfe.providers.process')
 local levels = { low = true, medium = true, high = true, xhigh = true, max = true }
 
 function driver.command(c, req)
@@ -13,6 +14,7 @@ function driver.command(c, req)
     'stream-json',
     '--output-format',
     'stream-json',
+    '--include-partial-messages',
     '--safe-mode',
     '--strict-mcp-config',
     '--permission-mode',
@@ -88,6 +90,28 @@ local function remember(c, msg)
   return true
 end
 
+-- Claude represents --json-schema output with a dedicated StructuredOutput
+-- block. Never forward arbitrary tool inputs, thought blocks or child events.
+local function partial(job, event)
+  local index = event.index
+  if event.type == 'message_start' then
+    job.blocks = {}
+  elseif event.type == 'content_block_start' then
+    local block = event.content_block
+    job.blocks[index] = block.type == 'text' and 'text'
+      or block.type == 'tool_use' and block.name == 'StructuredOutput' and 'schema' or nil
+  elseif event.type == 'content_block_stop' then
+    job.blocks[index] = nil
+  elseif event.type == 'content_block_delta' then
+    local kind, delta = job.blocks[index], event.delta
+    if kind == 'text' and delta.type == 'text_delta' then
+      process.output(job.req, delta.text, 'commentary')
+    elseif kind == 'schema' and delta.type == 'input_json_delta' then
+      process.output(job.req, delta.partial_json)
+    end
+  end
+end
+
 function driver.message(c, msg)
   if msg.type == 'control_request' then
     c:send({
@@ -120,6 +144,10 @@ function driver.message(c, msg)
     if wanted and msg.model and wanted ~= msg.model and not msg.model:find('-' .. wanted .. '-', 1, true) then
       return c:disconnect('model')
     end
+    if job.req and job.req.on_output then job.blocks = {} end
+  elseif msg.type == 'stream_event' and job.blocks and not job.cancelled
+      and msg.session_id == c.id and (not msg.parent_tool_use_id or msg.parent_tool_use_id == vim.NIL) then
+    partial(job, msg.event)
   elseif msg.type == 'system' and msg.subtype == 'compact_boundary' then
     job.compacted = true
   elseif msg.type == 'result' then
