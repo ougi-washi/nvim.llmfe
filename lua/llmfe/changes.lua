@@ -103,9 +103,18 @@ end
 
 local function line_number(h)
   local pos = range.position(h.span)
-  if pos then return pos.row + 1 end
+  if pos then return math.min(pos.row + 1, api.nvim_buf_line_count(pos.buf)) end
   local base = h.target.span and range.position(h.target.span)
   return (base and base.row or 0) + h.offset + 1
+end
+
+function M.row(group, index)
+  local h = group.hunks[index]
+  local path = h.target.relative
+  return {
+    group = group, hunk = h, index = index,
+    path = path and path ~= '' and path or '[No Name]', line = line_number(h),
+  }
 end
 
 function M.list(workspace, root)
@@ -123,13 +132,7 @@ function M.list(workspace, root)
     return a.order > b.order
   end)
   for _, group in ipairs(groups) do
-    for index, h in ipairs(group.hunks or {}) do
-      local path = h.target.relative
-      rows[#rows + 1] = {
-        group = group, hunk = h, index = index,
-        path = path and path ~= '' and path or '[No Name]', line = line_number(h),
-      }
-    end
+    for index in ipairs(group.hunks or {}) do rows[#rows + 1] = M.row(group, index) end
   end
   for _, group in ipairs(groups) do
     local native = group.plan.native

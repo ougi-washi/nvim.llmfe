@@ -77,6 +77,10 @@ Changes and Output ~
   g or G in Output         Follow the latest activity again
   Esc or q                 Return to the diff or source
 
+In live Output, ↵ review shows the next pending edit in this request.
+Enter jumps there without deciding. With no ↵ action, Enter does nothing.
+Use Left to revisit a ✓ or ✗ in Changes.
+
 For parallel work, press i in Requests or Output, select code and press ,a,
 or use |:LLMFE| with a request. See |:LLMFEHistory| for the whole project.
 The time beside an action is elapsed time. Scroll up to pause following.

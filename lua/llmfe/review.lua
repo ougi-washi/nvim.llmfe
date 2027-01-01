@@ -173,15 +173,23 @@ function M:move(delta)
   self:display()
 end
 
--- Navigation never commits a choice. Only a decision advances to the
--- next unresolved change, including ones skipped earlier in the file.
-function M:advance()
+function M:pending_index()
+  if not self.hunks then return end
+  local current = self.hunks[self.index]
+  local refined = not self.plan.native and current.variant ~= current.committed
+  if not current.decision or refined then return self.index end
+  if #self.decisions == #self.hunks then return end
   for step = 1, #self.hunks - 1 do
     local index = (self.index - 1 + step) % #self.hunks + 1
-    if not self.hunks[index].decision then
-      self.index = index
-      return self:display()
-    end
+    if not self.hunks[index].decision then return index end
+  end
+end
+
+function M:advance()
+  local index = self:pending_index()
+  if index then
+    self.index = index
+    return self:display()
   end
   if self.run then
     self.view:clear()

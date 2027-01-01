@@ -38,6 +38,7 @@ Press `,a` anywhere in the project to resume a request. A selection always start
 | Several requests | `,a` | Pick one, or use a marked line to go straight to it |
 | Requests | ↑ / ↓ · Enter | Choose a request or **+ New prompt** |
 | Requests or Output | `i` | New prompt at your original cursor |
+| Live Output | Enter | Jump to the next pending edit in this request. Stay in Output if none are pending. |
 | Output showing `↵ retry` | Enter | Restore the prompt without sending |
 | Waiting change ◆ | `,a` | Jump to the diff |
 | Focused diff | ↑ / ↓ | Previous / next edit across files |

@@ -98,7 +98,7 @@ exec([[
 ]])
 expect([[llmfe.status().phase == 'review' and fn.getline('.') == 'ONE' and visible('↵ ✓')]])
 input('g')
-expect([[not here() and visible('Output') and visible('↵ review')]])
+expect([[not here() and visible('Output') and visible('↵ review example.txt:1')]])
 exec([[emit(' more')]])
 expect([[fn.getline('.'):find('tail more', 1, true) and fn.col('.') == #fn.getline('.')]])
 input('6gk')

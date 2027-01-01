@@ -77,10 +77,13 @@ end
 local function output_action(owner)
   if not owner then return end
   if owner:failed_request() then return 'retry' end
-  if owner.phase == 'paused' or owner.run and owner.hunks then
-    return (owner.approval or owner.confirm) and 'scope' or 'review'
-  end
+  if owner.phase ~= 'paused' and not owner.run then return end
+  if owner.approval or owner.confirm then return 'scope' end
+  local index = owner:pending_index()
+  if index then return 'review', index end
 end
+
+local function address(row) return fn.strtrans(row.path) .. ':' .. row.line end
 
 local function disk_row(entry, first, width)
   local glyph, color = text.decision(entry.decision)
@@ -104,9 +107,8 @@ local function text_row(row, width)
   local h = row.hunk
   local glyph, hl = text.decision(h.decision)
   local prefix = ' ' .. glyph .. ' ' .. (h.conflict and '! ' or '') .. (h.extra and '+ ' or '')
-  local address = fn.strtrans(row.path) .. ':' .. row.line
   local space = width - fn.strdisplaywidth(prefix)
-  local line = prefix .. text.trailing(address, space - math.min(14, math.floor(space / 3)))
+  local line = prefix .. text.trailing(address(row), space - math.min(14, math.floor(space / 3)))
   local room = width - fn.strdisplaywidth(line) - 2
   local ranges = { { hl, 1, #glyph + 1 }, { 'Directory', #glyph + 2, #line } }
   local function add(s, color)
@@ -218,9 +220,16 @@ local function render(panel, refresh)
     footer = action .. '   ⌫ ✗' .. (width >= 40 and '   → output' or '') .. '   Esc '
   end
   local owner = history and owner_for(panel)
-  local action = output_action(owner)
+  local action, index = output_action(owner)
   if action then
-    footer = ' ↵ ' .. action .. (width < 30 and '   Esc ' or '  ' .. footer)
+    local label = ' ↵ ' .. action
+    local tail = width < (index and 40 or 30) and '   Esc ' or '  ' .. footer
+    local room = width - fn.strdisplaywidth(label .. ' ' .. tail)
+    if index and room >= 5 then
+      local target = changes.row(owner, index)
+      label = label .. ' ' .. text.trailing(address(target), room)
+    end
+    footer = label .. tail
   elseif owner and owner.activity then
     local activity = owner.activity
     if activity.stream and not activity.stream.message then
@@ -409,10 +418,14 @@ function M.open(workspace, kind, owner, opts)
       local action = output_action(owner)
       if not action then return end
       M.close(workspace, false, owner)
-      if not owner_for(panel) then return end
+      local current, index = output_action(owner_for(panel))
+      if current ~= action then return end
       if action == 'retry' then return owner:retry_prompt() end
-      if owner.phase == 'paused' then return workspace:jump(owner) end
-      if owner.hunks then changes.select(workspace, { group = owner, hunk = owner.hunks[owner.index], index = owner.index }) end
+      if owner.phase == 'paused' then
+        if index then owner.index = index end
+        return workspace:jump(owner)
+      end
+      if index then changes.select(workspace, changes.row(owner, index)) end
       return
     end
     local row = panel.rows[api.nvim_win_get_cursor(panel.win)[1]]
