@@ -42,7 +42,7 @@ local function edit(a, id)
   local plan = { targets = targets, instruction = marker .. ' replace 41 with 42' }
   local request = require('llmfe.prompt').build(id, plan, {}, {}, nil, {}, { results = {} })
   local output, session = await(function(cb) a.request(request, cb) end)
-  local parsed = assert(require('llmfe.lookup').decode(output))
+  local parsed = assert(require('llmfe.protocol').decode(output))
   local changes = assert(require('llmfe.patch').build(targets, parsed.proposal))
   assert(session and #changes == 1 and changes[1].variants[1][1] == 'return 42')
   return session

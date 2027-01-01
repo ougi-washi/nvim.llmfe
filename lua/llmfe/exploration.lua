@@ -70,7 +70,7 @@ end
 
 function M:begin(project, parts)
   self.project, self.context = project, parts
-  self.paths, self.policy = project.preview, project.policy
+  self.policy = project.policy
   self.plan.evidence, self.plan.policy = project.evidence, project.policy
   self.history = self.session:history(self.plan.root, self.plan.exclude, project, self.plan)
   self:add(parts, false)
@@ -204,15 +204,28 @@ function M:query(queries, options, done)
   if not self.enabled then return done('context') end
   local started = report.now()
   local metrics, project = self.job.metrics, self.project
-  local ask = {}
+  local ask, replay, seen = {}, {}, {}
   for i, query in ipairs(queries) do
     ask[i] = vim.tbl_extend('force', {}, query)
     ask[i].signature = nil
+    if not options.optional then
+      seen[query.signature] = true
+      replay[i] = { signature = query.signature, query = ask[i] }
+    end
+  end
+  -- Checkpoint the requested operations before any I/O can suspend. Replay
+  -- the pending batch first, then recover earlier evidence in request order.
+  if not options.optional then
+    for _, q in ipairs(self.queries) do
+      if not seen[q.signature] then replay[#replay + 1] = q end
+    end
+    self.queries = replay
+    if not options.replaying then self:save() end
   end
   lookup.batch(project, ask, function(results, err)
     if project.stopped then return end
     if err or project.policy ~= self.policy then return done(err or 'context') end
-    local fresh, batch, replay, seen = {}, {}, {}, {}
+    local fresh, batch = {}, {}
     project:run(function()
       local allowed, problem = project:authorize(self.plan.targets, true)
       if not allowed then return nil, problem end
@@ -225,11 +238,7 @@ function M:query(queries, options, done)
           result.index = #fresh
           batch[#batch + 1] = result
           if result.cached then metrics.cache_hits = metrics.cache_hits + 1 end
-          self:add(result.items, true)
-          if not options.optional then
-            seen[signature] = true
-            replay[#replay + 1] = { signature = signature, query = ask[i] }
-          end
+          self:add(result.items, not options.optional)
         else
           metrics.cache_hits = metrics.cache_hits + 1
         end
@@ -243,25 +252,18 @@ function M:query(queries, options, done)
         vim.list_extend(self.results, batch)
         batch = {}
       else
-        -- On refresh replay the pending batch in request order, then
-        -- revalidate any older lookups needed to recover the context.
-        for _, q in ipairs(self.queries) do
-          if not seen[q.signature] then replay[#replay + 1] = q end
-        end
-        self.queries = replay
         self:observe(fresh, batch)
-        self:save()
       end
       self:refresh(batch)
       return true
     end, function(ok, reason)
       if not ok then return done(reason) end
       metrics.retrieval_ms = metrics.retrieval_ms + report.now() - started
-      self.paths, self.results = nil, batch
+      self.results = batch
       self.lookup = not options.optional and vim.json.encode({ queries = fresh, edits = {} }) or nil
       done()
     end)
-  end)
+  end, options)
 end
 
 -- A changed permission policy invalidates provider history as well as

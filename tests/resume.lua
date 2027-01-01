@@ -84,6 +84,8 @@ assert(not vim.json.decode(table.concat(vim.fn.readfile(state))).investigations)
 setup()
 local repeated = turn(4)
 assert(#repeated.body.decisions == 1 and not repeated.body.decisions[1].accepted)
+assert(not repeated.body.decisions[1].references and not vim.json.encode(repeated.body):find(dep, 1, true),
+  'a previous decision carried lookup paths into a new request')
 repeated.done(nil, proposal('  ' .. fresh .. '  '))
 wait(function() return llmfe.status().phase == 'review' end)
 assert(llmfe.report().recurrences == 1)
@@ -108,6 +110,34 @@ wait(function() return llmfe.status().phase == 'review' end)
 assert(llmfe.report().metrics.refreshes == 1)
 api.nvim_feedkeys(vim.keycode('<CR>'), 'mx', false)
 assert(vim.fn.getline(1) == newest and vim.fn.readfile(root .. '/' .. src)[1] == token)
+vim.cmd('LLMFEForget')
+
+-- Cancellation can land between the provider reply and the first byte of a
+-- requested file. Only the query plan should survive, never the old text.
+local Project = require('llmfe.project')
+local new, reading_dep = Project.new, false
+function Project.new(plan)
+  local project = new(plan)
+  local read = project.read
+  function project:read(name, ...)
+    if name == dep then
+      reading_dep = true
+      return coroutine.yield(function() end)
+    end
+    return read(self, name, ...)
+  end
+  return project
+end
+setup()
+turn(9).done(nil, { queries = { { op = 'read', path = dep } } })
+wait(function() return reading_dep end)
+vim.cmd('LLMFE!')
+Project.new = new
+assert(llmfe.status().running == 0)
+api.nvim_buf_set_lines(buf, 0, -1, true, { old })
+setup()
+local restarted = turn(10).body
+assert(llmfe.report().resumed and restarted.results[1].items[1].text == old)
 vim.cmd('LLMFEForget')
 vim.fn.delete(dir, 'rf')
 print('ok - checkpoints · normalized query replay · changed live dependency · rejection identity · source scoping')

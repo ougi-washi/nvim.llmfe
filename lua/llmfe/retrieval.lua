@@ -1,34 +1,7 @@
 local syntax = require('llmfe.syntax')
+local scope = require('llmfe.scope')
 local M = {}
 local identifier = '[%w_\128-\255]+'
-
-local function tokens(project, weights, text, boost, skip)
-  local index = 0
-  for word in text:gmatch(identifier) do
-    index = index + 1
-    if index % 1024 == 0 then project:checkpoint() end
-    if (boost > 1 or not word:match('^%d+$')) and not (skip and skip[word]) then
-      local score = boost * (1 + math.log(#word)) * (#word < 3 and 0.3 or 1)
-      weights[word] = math.max(weights[word] or 0, score)
-    end
-  end
-end
-
-function M.terms(project, origin, plan)
-  local terms = {}
-  local text = origin.text or vim.api.nvim_buf_get_lines(origin.buf, origin.row, origin.row + 1, false)[1]
-  tokens(project, terms, text or '', 1)
-  for _, target in ipairs(plan.targets) do
-    if target.text and target.text ~= text then tokens(project, terms, target.text, 1) end
-    if target.relative and target.relative ~= '' then
-      local base = vim.fs.basename(target.relative)
-      tokens(project, terms, base:match('^(.+)%.[^.]+$') or base, 1.15)
-    end
-  end
-  tokens(project, terms, plan.instruction, 1.6)
-  for word in plan.instruction:gmatch('[`]([^`]+)[`]') do tokens(project, terms, word, 3) end
-  return terms
-end
 
 -- Keep postings, including empty sets, for recent symbol batches. If only
 -- a few documents changed, refresh just those postings with the live text.
@@ -54,16 +27,41 @@ local function reuse(project, saved)
   return hits, changed
 end
 
-local function occurrences(project, terms, covered)
+-- Without rg, keep a transient directory for the duration of a dependency
+-- traversal. Record a file once per identifier, with no source or row data.
+-- Most names occur in just one file, so only allocate a list on the second.
+local function remember(directory, name, words)
+  for word in pairs(words) do
+    local files = directory[word]
+    if not files then
+      directory[word] = name
+    elseif type(files) == 'string' then
+      directory[word] = { files, name }
+    else
+      files[#files + 1] = name
+    end
+  end
+end
+
+local function candidates(directory, words)
+  local files = {}
+  for _, word in ipairs(words) do
+    local matches = directory[word]
+    if type(matches) == 'string' then
+      files[matches] = true
+    elseif matches then
+      for _, name in ipairs(matches) do files[name] = true end
+    end
+  end
+  return files
+end
+
+local function occurrences(project, terms, group)
+  local prefix = group.path
   local words = vim.tbl_keys(terms)
   table.sort(words)
   local input = table.concat(words, '\n') .. '\n'
-  local key, inventory = vim.fn.sha256(input), project.inventory
-  if covered and next(covered) then
-    local names = vim.tbl_keys(covered)
-    table.sort(names)
-    key = key .. vim.fn.sha256(table.concat(names, '\0'))
-  end
+  local key, inventory = vim.fn.sha256(prefix .. '\0' .. input), project.inventory
   inventory.postings = inventory.postings or {}
   local hits, subset = reuse(project, inventory.postings[key])
   if hits and not next(subset) then
@@ -81,7 +79,13 @@ local function occurrences(project, terms, covered)
     if prev and prev.row == row and prev.path == path then return end
     set[#set + 1] = { path = path, row = row }
   end
-  if not subset and project.has_rg then
+  if not subset and project.names[prefix] then
+    subset = { [prefix] = true }
+  elseif not subset and group.directory then
+    subset = candidates(group.directory, words)
+  elseif not subset and project.has_rg then
+    local dir = project:search_directory(prefix)
+    if not dir then return {} end
     -- Paths end in NUL and matches end in LF. Join a spanning field only
     -- when complete, even for identifiers larger than a pipe read.
     local fragments, path = {}
@@ -102,7 +106,7 @@ local function occurrences(project, terms, covered)
         if not path then
           path = field:gsub('^%./', '')
         else
-          if project.names[path] and not project.live[path] and not (covered and covered[path]) then
+          if project.names[path] and not project.live[path] and scope.within(prefix, path) then
             local line, word = field:match('^(%d+):(.*)$')
             if terms[word] then found(hits, word, path, tonumber(line)) end
           end
@@ -112,29 +116,33 @@ local function occurrences(project, terms, covered)
       end
     end
     local _, code = project:rg(
-      { '-n', '-o', '-F', '-w', '--no-heading', '--with-filename', '--file=-', '.' }, input, parse
+      { '-n', '-o', '-F', '-w', '--no-heading', '--with-filename', '--file=-', '--', dir }, input, parse
     )
     if code == 0 or code == 1 then subset = project.live else hits = {} end
   end
+  local directory = not subset and group.follow and {}
   local function scan(name)
-    local staged, scanned = {}, 0
+    local staged, scanned, unique = {}, 0, directory and {}
     local ok = project:lines(name, function(line, row)
       for word in line:gmatch(identifier) do
         if terms[word] then found(staged, word, name, row) end
+        if unique then unique[word] = true end
         scanned = scanned + 1
         if scanned % 1024 == 0 then project:checkpoint() end
       end
     end)
     if ok then
+      if unique then remember(directory, name, unique) end
       for word, rows in pairs(staged) do
         if hits[word] then vim.list_extend(hits[word], rows) else hits[word] = rows end
       end
     end
   end
   for name in pairs(subset or project.names) do
-    if not (covered and covered[name]) then scan(name) end
+    if scope.within(prefix, name) then scan(name) end
     project:checkpoint()
   end
+  if directory then group.directory = directory end
   local size = 0
   for _, rows in pairs(hits) do size = size + #rows end
   if size <= 8192 and inventory.revision == project.revision then
@@ -144,104 +152,90 @@ local function occurrences(project, terms, covered)
   return hits
 end
 
-local function order(spots)
-  table.sort(spots, function(a, b)
-    if a.score ~= b.score then return a.score > b.score end
-    if a.path ~= b.path then return a.path < b.path end
-    return a.row < b.row
-  end)
-end
-
--- Exact symbol identities and syntax receive the strongest ranking. In
--- their absence, prefer co-occurrence, rare terms, nearby definitions,
--- modified buffers, and shorter dependency paths. Frequency is per line.
-function M.rank(project, terms, spots, scale, distance, covered)
-  if not next(terms) then return end
-  -- A full file already in the request needs no lexical excerpts.
-  if covered and not vim.iter(project.files):any(function(name) return not covered[name] end) then return end
-  for _, name in ipairs(project.files) do
-    local base = vim.fs.basename(name)
-    local stem = base:match('^(.+)%.[^.]+$')
-    local symbol = terms[base] and base or stem
-    local weight = symbol and terms[symbol]
-    if weight and name ~= project.source then
-      spots[#spots + 1] = {
-        path = name, row = 1, score = scale * weight * 2, distance = distance, symbol = symbol,
-        relation = 'filename',
-      }
-    end
-    project:checkpoint()
-  end
-  local groups, folder = {}, vim.fs.dirname(project.source or '')
-  for word, set in pairs(occurrences(project, terms, covered)) do
-    local weight = scale * terms[word] / math.sqrt(#set)
-    local lower = word:lower()
-    for i, hit in ipairs(set) do
-      local file = groups[hit.path] or {}
-      groups[hit.path] = file
-      local spot = file[hit.row]
-      if not spot then
-        local buf = project.live[hit.path]
-        local edited = buf and vim.api.nvim_buf_is_loaded(buf) and vim.bo[buf].modified
-        spot = {
-          path = hit.path, row = hit.row, score = 0, distance = distance, symbols = {},
-          boost = (edited and 2 or 1) * (vim.fs.dirname(hit.path) == folder and 1.15 or 1),
-        }
-        file[hit.row] = spot
-        spots[#spots + 1] = spot
+-- Visit one document at a time. Keep only the verified excerpts and
+-- edges needed by the queries, never a project-sized table of parse trees.
+local function inspect_files(project, files, visit)
+  for name, hits in pairs(files) do
+    local inspect, doc, src = syntax.reader(project, name)
+    if inspect then
+      local function emit(hit, info)
+        hit.syntax = info
+        hit.part = syntax.extract(project, hit, doc, src)
+        if hit.part then visit(hit, doc) end
+        hit.syntax = nil
       end
-      local affinity = hit.path:lower():find(lower, 1, true) and 2 or 1
-      local value = weight * affinity * spot.boost
-      spot.score = spot.score + value
-      spot.symbols[word] = value
-      if value > (spot.strength or 0) or (value == spot.strength and word < spot.symbol) then
-        spot.symbol, spot.strength = word, value
+      for _, hit in ipairs(hits) do
+        local info, others = inspect(hit.row, hit.symbol)
+        if others and hit.method ~= 'lsp' then
+          for _, other in ipairs(others) do emit(vim.tbl_extend('force', {}, hit), other) end
+        end
+        if hit.method == 'lsp' or not (info and info.skip) then emit(hit, info) end
+        project:checkpoint()
       end
-      if i % 256 == 0 then project:checkpoint() end
     end
-    project:checkpoint()
   end
 end
 
-function M.enrich(project, spots, focus)
-  local readers = {}
-  for _, hit in ipairs(spots) do
-    if not hit.part and project.names[hit.path] then
-      local inspect = readers[hit.path]
-      if inspect == nil then
-        inspect = syntax.reader(project, hit.path) or false
-        readers[hit.path] = inspect
-      end
-      if not inspect then
-        hit.score = 0
-      elseif hit.symbols then
-        local best = -1
-        for word, strength in pairs(hit.symbols) do
-          local info = inspect(hit.row, word)
-          if not info or not info.skip then
-            local bonus = info and info.relation and (info.relation == 'caller' and 4 or 10) or 0
-            local score = strength + bonus / (hit.distance or 1)
-            if score > best or score == best and word < hit.symbol then
-              hit.symbol, hit.syntax, best = word, info, score
-            end
-          end
-        end
-        if best < 0 then
-          hit.score = 0
-        elseif hit.syntax and hit.syntax.relation then
-          hit.relation, hit.method = hit.syntax.relation, 'tree-sitter'
-          hit.score = hit.score + best - hit.symbols[hit.symbol]
-        end
-      else
-        hit.syntax = inspect(hit.row, hit.symbol)
-      end
-      if focus and hit.score > 0 and (hit.relation == focus or focus == 'consumers' and hit.relation == 'caller') then
-        hit.score = hit.score + 120
-      end
+-- Search once for a set of exact symbols. Several of them may share a
+-- line or an enclosing declaration. Keep the results distinct per symbol.
+function M.match(project, terms, group)
+  local found, files = {}, {}
+  local folder = vim.fs.dirname(project.source or '')
+  for word, rows in pairs(occurrences(project, terms, group)) do
+    local weight, lower = 8 / math.sqrt(#rows), word:lower()
+    found[word] = {}
+    for _, row in ipairs(rows) do
+      local name = row.path
+      local hits = files[name] or {}
+      files[name] = hits
+      local buf = project.live[name]
+      local edited = buf and vim.api.nvim_buf_is_loaded(buf) and vim.bo[buf].modified
+      local boost = (edited and 2 or 1) * (vim.fs.dirname(name) == folder and 1.15 or 1)
+      local affinity = name:lower():find(lower, 1, true) and 2 or 1
+      hits[#hits + 1] = { path = name, row = row.row, score = weight * boost * affinity, symbol = word }
       project:checkpoint()
     end
   end
-  order(spots)
+  inspect_files(project, files, function(hit, doc)
+    local role = hit.syntax and hit.syntax.relation
+    if role then
+      hit.relation, hit.method = role, doc.tree and 'tree-sitter' or 'lexical'
+      hit.score = hit.score + (role == 'caller' and 4 or 10)
+    elseif doc.tree and hit.syntax then
+      hit.relation, hit.method = 'reference', 'tree-sitter'
+    end
+    if terms[hit.symbol] == 'dependencies' and (not hit.relation or role == 'definition' or role == 'declaration') then
+      hit.children = syntax.dependencies(project, doc, hit)
+    end
+    local matches = found[hit.symbol]
+    matches[#matches + 1] = hit
+  end)
+  return found
+end
+
+function M.locations(project, locations)
+  local files, verified = {}, {}
+  for _, hit in ipairs(locations) do
+    local hits = files[hit.path] or {}
+    hits[#hits + 1] = hit
+    files[hit.path] = hits
+  end
+  inspect_files(project, files, function(hit) verified[#verified + 1] = hit end)
+  return verified
+end
+
+function M.order(spots, focus)
+  local function score(hit)
+    return hit.score + ((hit.relation == focus or focus == 'consumers' and hit.relation == 'caller') and 120 or 0)
+  end
+  table.sort(spots, function(a, b)
+    if (a.method == 'lsp') ~= (b.method == 'lsp') then return a.method == 'lsp' end
+    local av, bv = score(a), score(b)
+    if av ~= bv then return av > bv end
+    if a.path ~= b.path then return a.path < b.path end
+    if a.row ~= b.row then return a.row < b.row end
+    return a.symbol < b.symbol
+  end)
 end
 
 local definitions = {
@@ -278,6 +272,7 @@ function M.observe(project, part, hit)
     project.observed[key] = indexes
     local id = table.concat({ part.path, part.line, part.symbol or '' }, '\0')
     local index = indexes[id] or #list + 1
+    if list[index] and list[index].method == 'lsp' and fact.method ~= 'lsp' then return end
     list[index], indexes[id] = fact, index
   end
   if group then add(group) end
@@ -285,20 +280,11 @@ function M.observe(project, part, hit)
   if contract then add('contracts') end
 end
 
-function M.follow(project, pending, known, part, hit)
-  local words = {}
-  local row = part.line
-  for line in vim.gsplit(part.text, '\n', { plain = true }) do
-    local distance = math.abs(row - hit.row)
-    tokens(project, words, line, 1 / (1 + math.log(1 + distance)), known)
-    row = row + 1
-    if row % 256 == 0 then project:checkpoint() end
-  end
-  local factor = 1 / (1 + math.log(1 + vim.tbl_count(words)) / 3)
-  for word, weight in pairs(words) do
-    pending[word] = math.max(pending[word] or 0, weight * factor)
-  end
-end
+-- A source file such as style.lua is not a project guide.
+local documents = {
+  md = true, mdx = true, markdown = true, rst = true, org = true, txt = true,
+  text = true, adoc = true, asciidoc = true, rdoc = true, wiki = true,
+}
 
 -- Project instructions are always data. They may suggest constraints or
 -- validation commands, but cannot change permissions or authorize execution.
@@ -315,7 +301,8 @@ function M.guides(project, plan, spots)
     local dir, base = name:match('^(.-)([^/]+)$')
     local depth = dirs[dir]
     if depth or dir:lower() == 'docs/' then
-      local stem = base:lower():gsub('%.[%w]+$', '')
+      local stem, ext = base:lower():match('^([^.]+)%.([^.]+)$')
+      if not documents[ext] then stem = base:lower() end
       local relation, score
       if depth and (base == 'AGENTS.md' or base == 'AGENTS.override.md') then
         relation, score = 'instructions', 116 + depth + (base == 'AGENTS.override.md' and 1 or 0)

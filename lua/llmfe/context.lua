@@ -1,10 +1,9 @@
 local api = vim.api
 local scope = require('llmfe.scope')
+local range = require('llmfe.range')
 local Project = require('llmfe.project')
 local retrieval = require('llmfe.retrieval')
-local semantic = require('llmfe.semantic')
 local syntax = require('llmfe.syntax')
-local history = require('llmfe.history')
 local M = {}
 
 local function permit(origin, plan)
@@ -49,7 +48,7 @@ local function references(enabled, plan, project)
       if not project.names[name] then return nil, absent and 'missing' or 'excluded' end
       local part, err = project:read(name, 1)
       if not part then return nil, err end
-      if Project.sensitive(part.text) then return nil, 'excluded' end
+      if Project.sensitive(part.text, project) then return nil, 'excluded' end
       part.relation = 'requested'
       parts[#parts + 1] = part
       seen[name] = true
@@ -59,34 +58,45 @@ local function references(enabled, plan, project)
   return { parts = parts, seen = seen }
 end
 
-local function nearby(project, origin, plan, path, explicit)
-  local source = origin.span
-  for _, target in ipairs(plan.targets) do
-    if target.kind == 'file' and target.relative and not target.revision then explicit.seen[target.relative] = true end
-    if target.kind == 'selection' or target.revision then source = nil end
-  end
+-- A complete target already supplies its own context. For a selection,
+-- include the enclosing declaration if available. The model can ask for
+-- more of a file without changing the range it is allowed to edit.
+local function nearby(project, origin, path, explicit, target)
   if explicit.seen[path] then return end
-  local info = path and syntax.at(project, path, origin.row + 1, nil, origin.col)
-  local region = info and info.range
-  local first, last = 0, -1
-  if region then
-    first, last = region[1] - 1, region[2]
-    if source then
-      first = math.min(first, source.row)
-      last = math.max(last, source.end_row + (source.linewise and 0 or 1))
+  local span = origin.span
+  if span and span.mark then span = range.position(span) end
+  local region
+  if path then
+    local row, col = origin.row, origin.col
+    if span then
+      row = span.row
+      col = not span.linewise and span.col or nil
+    end
+    local inspect, doc, src = syntax.reader(project, path)
+    local info = inspect and inspect(row + 1, nil, col)
+    region = info and info.range
+    if not region and doc and (target.revision or not span) then
+      local part = syntax.extract(project, { path = path, row = row + 1 }, doc, src)
+      if part then region = { part.line, part.last } end
     end
   end
+  if not region and not span then return end
+  local first = region and region[1] - 1 or span.row
+  local last = region and region[2] or first
+  if span then
+    first = math.min(first, span.row)
+    last = math.max(last, span.end_row + (span.linewise and 0 or 1))
+  end
+  local key = 'b:' .. origin.buf .. ':' .. api.nvim_buf_get_changedtick(origin.buf)
   local text = table.concat(api.nvim_buf_get_lines(origin.buf, first, last, false), '\n')
-  if text ~= '' and scope.is_text(text) and not Project.sensitive(text) then
-    local key = 'b:' .. origin.buf .. ':' .. api.nvim_buf_get_changedtick(origin.buf)
+  if target.path == origin.path and target.text == text then return end
+  if text ~= '' and scope.is_text(text) and not Project.sensitive(text, project) then
     local part = { path = path or '', line = first + 1, text = text }
-    if path and not region then explicit.seen[path] = true end
     table.insert(explicit.parts, project:describe(part, 'surrounding', { key = key }))
   end
 end
 
--- Keep non-overlapping ranges sorted within a file. Only the nearest
--- neighbors can constrain the excerpt containing a new match.
+-- Keep non-overlapping ranges sorted within a file.
 local function position(parts, row)
   local first, last = 1, #parts
   while first <= last do
@@ -99,174 +109,98 @@ local function position(parts, row)
   return first
 end
 
-local function unique(project, parts, index, part)
-  if not part or part.text == '' then return end
-  local left, right = parts[index - 1], parts[index]
-  local first = left and math.max(part.line, left.last + 1) or part.line
-  local last = right and math.min(part.last, right.line - 1) or part.last
-  if first > last then return end
-  if first > part.line or last < part.last then
-    local lines = vim.split(part.text, '\n', { plain = true })
-    part.text = table.concat(lines, '\n', first - part.line + 1, last - part.line + 1)
-    part.line = first
-    project:describe(part)
-  end
-  if part.text ~= '' then return part end
-end
-
-local function seed(project, origin, plan, spots)
-  local source = scope.relative(plan.root, origin.path)
-  for _, hint in ipairs(plan.hints or {}) do
-    if type(hint.path) == 'string' and type(hint.line) == 'number' and project.names[hint.path] then
-      spots[#spots + 1] = {
-        path = hint.path,
-        row = hint.line,
-        score = hint.explicit and 80 or 1,
-        relation = hint.explicit and 'previous lookup' or 'previous',
-      }
-    end
-  end
-  for _, input in ipairs({ plan.instruction, origin.text or '' }) do
-    local function mention(name)
-      if project.names[name] and name ~= source then
-        spots[#spots + 1] = { path = name, row = 1, score = 90, relation = 'direct path' }
+-- A later lookup can start in an existing excerpt and extend past it.
+-- Preserve every uncovered range, even across multiple earlier excerpts.
+local function append(project, result, prior, part, hit)
+  local first, lines = part.line, nil
+  while first <= part.last do
+    local index, old = position(prior, first)
+    if old then
+      first = old.last + 1
+    else
+      local last = prior[index] and math.min(part.last, prior[index].line - 1) or part.last
+      local excerpt = part
+      if first > part.line or last < part.last then
+        lines = lines or vim.split(part.text, '\n', { plain = true })
+        excerpt = project:describe({
+          path = part.path, line = first, revision = part.revision,
+          text = table.concat(lines, '\n', first - part.line + 1, last - part.line + 1),
+        })
       end
-    end
-    for name in input:gmatch('[%w_./%-%+\128-\255]+') do
-      mention(name)
-    end
-    for name in input:gmatch([=[[`"']([^`"'\n]+)[`"']]=]) do
-      mention(name)
-    end
-    for name in input:gmatch('[^\n]+') do
-      mention(vim.trim(name))
-    end
-  end
-  retrieval.guides(project, plan, spots)
-end
-
-local function historical(project, plan, spots, known)
-  if not project.git then return end
-  local paths, selected, seen = {}, {}, {}
-  for _, t in ipairs(plan.targets) do
-    if t.relative and t.relative ~= '' and t.kind ~= 'new' then
-      paths[#paths + 1] = t.relative
-      selected[t.relative], seen[t.relative] = t, true
-    end
-  end
-  for _, hit in ipairs(spots) do
-    if not seen[hit.path] then
-      paths[#paths + 1], seen[hit.path] = hit.path, true
+      if excerpt.text ~= '' then
+        excerpt.relation = hit.relation
+        retrieval.observe(project, excerpt, hit)
+        result[#result + 1] = excerpt
+        table.insert(prior, index, excerpt)
+      end
+      first = last + 1
     end
     project:checkpoint()
   end
-  local requested = {}
-  for word in plan.instruction:gmatch('[%w_\128-\255]+') do
-    requested[word] = true
-  end
-  local previous = history.collect(project, paths, function(path, text, _, row, count)
-    local target = selected[path]
-    if target and target.span and row + count > target.span.row and row <= target.span.end_row + 1 then
-      return 32
-    end
-    for word in text:gmatch('[%w_\128-\255]+') do
-      if requested[word] then return 12 + (known[word] or 0) end
-    end
-    if target then return 6 end
-  end)
-  for _, item in ipairs(previous) do
-    spots[#spots + 1] = { path = item.part.path, row = item.part.line, score = item.score, part = item.part }
-  end
 end
 
-local function explore(project, spots, known, explicit)
-  local parts, seen = explicit.parts, explicit.seen
-  local distance, by_path = 1, {}
-  for _, part in ipairs(parts) do by_path[part.path] = { part } end
-  local delivered, split = {}, {}
-  for _, t in ipairs(project.plan.targets) do
-    if t.kind == 'file' and not t.revision and t.text and t.relative then
-      delivered[t.relative] = t.text
+-- Only the active proposal carries lookup ranges into a refinement.
+-- Refresh those ranges under the current policy, without replaying the
+-- vocabulary of prior edits or automatically searching their dependencies.
+local function excerpts(project, plan, explicit)
+  local spots, by_path = {}, {}
+  for _, part in ipairs(explicit.parts) do by_path[part.path] = { part } end
+  for _, hint in ipairs(plan.hints or {}) do
+    if hint.explicit and not hint.snapshot and project.names[hint.path] and not explicit.seen[hint.path] then
+      spots[#spots + 1] = {
+        path = hint.path, row = hint.line, first = hint.line, last = hint.last,
+        score = 80, relation = 'previous lookup',
+      }
     end
+    project:checkpoint()
   end
-  local function witness(hit, part)
-    local text = part and part.text or delivered[hit.path]
-    if not text or hit.method ~= 'lsp' then return end
-    local first = part and part.line or 1
-    local row = hit.row - first + 1
-    split[text] = split[text] or vim.split(text, '\n', { plain = true })
-    local line = split[text][row]
-    if not line then return end
-    local sample = project:describe({
-      path = hit.path, line = hit.row, text = line, symbol = hit.symbol,
-      method = hit.method, distance = hit.distance,
-    }, hit.relation)
-    retrieval.observe(project, sample, hit)
-  end
-  local function eligible(hit)
-    return hit.part or not seen[hit.path] or hit.method == 'lsp'
-  end
-  while #spots > 0 do
-    spots = vim.tbl_filter(eligible, spots)
-    retrieval.enrich(project, spots)
-    local pending = {}
-    for _, hit in ipairs(spots) do
-      if hit.score <= 0 then break end
-      local path = hit.path
+  retrieval.guides(project, plan, spots)
+  table.sort(spots, function(a, b)
+    if a.score ~= b.score then return a.score > b.score end
+    if a.path ~= b.path then return a.path < b.path end
+    return a.row < b.row
+  end)
+  for _, hit in ipairs(spots) do
+    local path = hit.path
+    if not explicit.seen[path] then
       local prior = by_path[path] or {}
-      local index, old = position(prior, hit.row)
-      if old or delivered[path] then witness(hit, old) end
-      if hit.part then
-        parts[#parts + 1] = hit.part
-      elseif not old and project.names[path] and not seen[path] then
+      local _, old = position(prior, hit.row)
+      if not old or hit.relation == 'instructions' or hit.last and hit.last > old.last then
         local part
         if hit.relation == 'instructions' then
           part = project:read(path, 1)
         else
+          if not hit.first then hit.syntax = syntax.at(project, path, hit.row) end
           part = syntax.extract(project, hit)
         end
-        part = unique(project, prior, index, part)
         if part then
-          part.relation = hit.relation or 'identifier'
-          part.method = hit.method or (hit.symbol and 'lexical' or nil)
-          part.symbol, part.distance = hit.symbol, hit.distance
-          retrieval.observe(project, part, hit)
-          parts[#parts + 1] = part
-          table.insert(prior, index, part)
+          append(project, explicit.parts, prior, part, hit)
           by_path[path] = prior
-          if hit.symbol then retrieval.follow(project, pending, known, part, hit) end
         end
       end
-      project:checkpoint()
     end
-    -- Each newly discovered symbol enters the frontier only once.
-    if not next(pending) then break end
-    for word, weight in pairs(pending) do known[word] = weight end
-    distance, spots = distance + 1, {}
-    retrieval.rank(project, pending, spots, 1 / distance, distance, seen)
+    project:checkpoint()
   end
-  project.preview = project:catalog(known)
-  return parts
+  return explicit.parts
 end
 
 local function build(project, origin, plan, explicit)
   local source = scope.relative(plan.root, origin.path)
-  if not permit(origin, plan) or (source and not project:validate(source)) then return explicit.parts end
-  project.origin, project.plan = origin, plan
-  nearby(project, origin, plan, source, explicit)
-  -- Start semantic resolution independently of discovery and history.
-  local resolved, wake
-  project:run(function() return semantic.resolve(project) end, function(hits)
-    resolved = hits or {}
-    if wake then wake() end
-  end)
-  local spots, known = {}, retrieval.terms(project, origin, plan)
-  seed(project, origin, plan, spots)
-  retrieval.rank(project, known, spots, 1, 1, explicit.seen)
-  historical(project, plan, spots, known)
-  if not resolved then coroutine.yield(function(resume) wake = resume end) end
-  vim.list_extend(spots, resolved)
-  return explore(project, spots, known, explicit)
+  local local_context = origin.selected or plan.targets[1].kind == 'new'
+  for _, target in ipairs(plan.targets) do
+    if target.kind == 'file' and not target.revision then
+      explicit.seen[target.relative or ''] = true
+    elseif target.kind == 'selection' or target.revision then
+      local_context = true
+    end
+  end
+  if permit(origin, plan) and (not source or project.names[source]) then
+    project.origin = origin
+    if local_context and (not source or project:validate(source)) then
+      nearby(project, origin, source, explicit, plan.targets[1])
+    end
+  end
+  return excerpts(project, plan, explicit)
 end
 
 function M.collect(config, origin, plan, cb)

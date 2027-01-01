@@ -242,6 +242,8 @@ if pcall(vim.treesitter.language.add, 'lua') then
   local arity = proposal('olderSymbol(n)', 'olderSymbol(n, x)')
   local warning2 = assert(validation.check(plan, arity, config)).diagnostics[1]
   assert(warning2.message:match('changed signature') and warning2.path == 'second.other')
+  local shift = proposal('local function olderSymbol(n)', '-- note\nlocal function olderSymbol(n)')
+  assert(#assert(validation.check(plan, shift, config)).diagnostics == 0, 'a moved signature was not changed')
   arity.edits[2] = { target = 'file_2', before = '(1)', after = '(1, 2)' }
   local both = assert(validation.check(plan, arity, config))
   assert(#both.diagnostics == 0 and #both.hunks[1].links[1] == 2)
@@ -249,5 +251,11 @@ if pcall(vim.treesitter.language.add, 'lua') then
   targets.release(plan)
   print('ok - Tree-sitter signature delta · LSP link to affected caller')
 end
+-- A shared name is not sufficient to conclude that all overloads survived.
+local changed = require('llmfe.impact').changes({
+  before = 'function adjust(x)\nfunction adjust(x, y)\nfunction preserve(x)',
+  after = 'function preserve(x)\nfunction adjust(x, y)',
+})
+assert(not changed.preserve and #changed.adjust == 1 and changed.adjust[1].row == 0)
 vim.fn.delete(root, 'rf')
 print('ok - joint semantic diagnostics · trusted adapter isolation · linked renames')

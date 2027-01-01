@@ -16,6 +16,10 @@ local function relative(root, path)
 end
 M.relative = relative
 
+function M.within(prefix, name)
+  return prefix == '' or prefix == name or vim.startswith(name, prefix .. '/')
+end
+
 -- Paths in a plan are literal, root-relative names. Never expand $VAR or ~.
 local function safe(name)
   if type(name) ~= 'string' or name == '' or name:find('[%c\\]') or not M.is_text(name) then return false end
@@ -124,15 +128,25 @@ function M.allowed(root, path, exclude, new)
   return true
 end
 
+-- bufnr(string) searches buffer names as patterns when the path is absent.
+-- Use an exact lookup for disk files and recheck live inventory entries.
+function M.loaded(path, buf)
+  if buf and api.nvim_buf_is_loaded(buf) and api.nvim_buf_get_name(buf) == path then return buf end
+  if vim.fn.bufloaded(path) == 0 then return end
+  for _, candidate in ipairs(api.nvim_list_bufs()) do
+    if api.nvim_buf_is_loaded(candidate) and api.nvim_buf_get_name(candidate) == path then return candidate end
+  end
+end
+
 -- Match nvim_buf_get_lines: preserve blank lines, omit one terminal newline.
-function M.read(path, bind_absent)
+function M.read(path, bind_absent, buf)
   local info = uv.fs_lstat(path)
   if info and bind_absent then return nil, 'exists' end
   if not info and not bind_absent then return nil, 'missing' end
   if info and (info.type ~= 'file' or uv.fs_realpath(path) ~= path) then return nil, 'path' end
-  local buf = vim.fn.bufnr(path)
+  buf = M.loaded(path, buf)
   local text
-  if buf > 0 and api.nvim_buf_is_loaded(buf) and api.nvim_buf_get_name(buf) == path then
+  if buf then
     if vim.bo[buf].buftype ~= '' then return nil, 'buffer' end
     if vim.bo[buf].binary then return nil, 'binary' end
     local lines = api.nvim_buf_get_lines(buf, 0, -1, true)
@@ -383,13 +397,8 @@ function M.resolve(config, origin, instruction, cb)
     if spec.kind == 'new' then
       if not safe(spec.path) then return finish('path') end
       path = vim.fs.joinpath(plan.root, spec.path)
-      local buf = vim.fn.bufnr(path)
-      if
-        buf > 0
-        and api.nvim_buf_is_loaded(buf)
-        and api.nvim_buf_get_name(buf) == path
-        and vim.bo[buf].modified
-      then
+      local buf = M.loaded(path)
+      if buf and vim.bo[buf].modified then
         return finish('exists')
       end
     end

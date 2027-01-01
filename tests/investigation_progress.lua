@@ -179,11 +179,22 @@ assert(vim.wait(3000, function() return llmfe.status().phase == 'error' end, 2))
 assert(llmfe.status().error == 'cycle' and not pending)
 print('ok - distinct questions allowed, unchanged question cycle stops')
 
-local names = {}
-for i = 1, 48 do names[i] = 'symbol_' .. i end
-local old = table.concat(names, ' ')
-write('impact', { old })
-write('consumer', { 'use ' .. old })
+-- Without a grammar, removed prose must not turn into a project search.
+turn = start('improve', true)
+turn.done(nil, { risk = 'high', edits = change('different words').edits })
+turn = request()
+assert(turn.body.stage == 'self_review' and llmfe.report().metrics.queries == 0)
+turn.done(nil, { edits = {} })
+review()
+
+local names, declarations = {}, {}
+for i = 1, 48 do
+  names[i] = 'symbol_' .. i
+  declarations[i] = 'function ' .. names[i] .. '()'
+end
+local old, use = table.concat(declarations, '\n'), 'use ' .. table.concat(names, ' ')
+write('impact', declarations)
+write('consumer', { use })
 vim.cmd.edit(root .. '/impact')
 turn = start('replace', true)
 turn.done(nil, { risk = 'high', edits = { { target = 'file_1', before = old, after = 'replacement' } } })
@@ -192,7 +203,7 @@ assert(turn.body.stage == 'self_review' and turn.body.files[1].before == old)
 assert(llmfe.report().metrics.queries == #names)
 assert(not turn.body.results and #turn.body.context == 1, 'impact repeated an excerpt for every symbol')
 local consumer = turn.body.context[1]
-assert(consumer.path == 'consumer' and consumer.text == 'use ' .. old and #consumer.symbols == #names)
+assert(consumer.path == 'consumer' and consumer.text == use and #consumer.symbols == #names)
 turn.done(nil, { edits = {} })
 wait(function() return llmfe.status().phase == 'review' end)
 key('<BS>')

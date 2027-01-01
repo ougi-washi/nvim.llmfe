@@ -3,55 +3,70 @@
 -- complete source. Never ask Neovim to jump to or load an LSP location.
 local api = vim.api
 local scope = require('llmfe.scope')
+local syntax = require('llmfe.syntax')
 local M = {}
 
 local methods = {
-  { 'definition', 105 }, { 'declaration', 100 }, { 'typeDefinition', 97 },
-  { 'implementation', 96 }, { 'references', 70 },
+  definition = { 'definition' },
+  declaration = { 'declaration' },
+  implementation = { 'implementation' },
+  consumers = { 'references' },
+  dependencies = { 'typeDefinition' },
+  impact = { 'definition', 'references' },
 }
 local hierarchy = {
-  prepareCallHierarchy = { { 'callHierarchy/incomingCalls', 'caller' }, { 'callHierarchy/outgoingCalls', 'callee' } },
-  prepareTypeHierarchy = { { 'typeHierarchy/supertypes', 'inherited' }, { 'typeHierarchy/subtypes', 'subtype' } },
+  consumers = {
+    prepareCallHierarchy = { 'callHierarchy/incomingCalls', 'caller' },
+    prepareTypeHierarchy = { 'typeHierarchy/subtypes', 'subtype' },
+  },
+  dependencies = {
+    prepareCallHierarchy = { 'callHierarchy/outgoingCalls', 'callee' },
+    prepareTypeHierarchy = { 'typeHierarchy/supertypes', 'inherited' },
+  },
 }
 
-local function positions(project, origin, plan, symbol)
-  local span = origin.span
-  if symbol or (plan.targets[1] and plan.targets[1].kind == 'file' and not plan.targets[1].revision) then
-    span = nil
-  end
-  local first = span and span.row or 0
-  local stop = span and span.end_row + (span.linewise and 0 or 1) or api.nvim_buf_line_count(origin.buf)
-  local unique, out = {}, {}
-  for row = first, math.max(stop - 1, first) do
-    local line = api.nvim_buf_get_lines(origin.buf, row, row + 1, false)[1] or ''
-    local from = span and row == first and (span.col or 0) or 0
-    local to = span and not span.linewise and row == span.end_row and span.end_col or #line
+-- Resolve only requested identifiers, with one source pass for a whole
+-- batch. No implicit language server startup, cursor moves or buffer loads.
+function M.positions(project, words)
+  local origin, lsp = project.origin, package.loaded['vim.lsp']
+  local points = {}
+  if not origin or not lsp or not api.nvim_buf_is_loaded(origin.buf)
+    or api.nvim_buf_get_name(origin.buf) ~= origin.path
+    or #lsp.get_clients({ bufnr = origin.buf }) == 0 then return points end
+  local name = scope.relative(project.root, origin.path)
+  if not name or not project.names[name] then return points end
+  local remaining, inspect = vim.tbl_count(words), nil
+  local function locate(row, line, focus)
     for index, word in line:gmatch('()([%w_\128-\255]+)') do
       local col = index - 1
-      if (not symbol or word == symbol) and col + #word > from and col < to then
-        local score = math.log(1 + #word)
-        if plan.instruction:find(word, 1, true) then score = score + 60 end
-        if (span or not plan.targets[1] or not plan.targets[1].text) and row == origin.row
-          and col <= origin.col and col + #word >= origin.col then
-          score = score + 100
-        end
-        if not unique[word] or score > unique[word].score then
-          unique[word] = { word = word, row = row, line = line, col = col, score = score }
+      if words[word] and not points[word] and (not focus or col <= focus and col + #word >= focus) then
+        if inspect == nil then inspect = syntax.reader(project, name) or false end
+        local info = inspect and inspect(row + 1, word, col)
+        if inspect and not (info and info.skip) then
+          points[word] = { { buf = origin.buf, row = row, col = col } }
+          remaining = remaining - 1
+          if remaining == 0 then return true end
         end
       end
     end
+  end
+  -- Prefer the symbol at the cursor to an unrelated earlier use.
+  if origin.row and origin.col then
+    local line = api.nvim_buf_get_lines(origin.buf, origin.row, origin.row + 1, false)[1]
+    if line and locate(origin.row, line, origin.col) then return points end
+  end
+  local size = api.nvim_buf_line_count(origin.buf)
+  for start = 0, size - 1, 256 do
+    local lines = api.nvim_buf_get_lines(origin.buf, start, math.min(size, start + 256), false)
+    for i, line in ipairs(lines) do
+      if locate(start + i - 1, line) then return points end
+    end
     project:checkpoint()
   end
-  for _, item in pairs(unique) do out[#out + 1] = item end
-  table.sort(out, function(a, b)
-    if a.score ~= b.score then return a.score > b.score end
-    if a.row ~= b.row then return a.row < b.row end
-    return a.col < b.col
-  end)
-  return out
+  return points
 end
 
-local function location(project, raw, relation, score, symbol, spots, distance)
+local function location(project, prefix, raw, relation, score, symbol, spots, distance)
   if type(raw) ~= 'table' then return end
   local item = raw.from or raw.to or raw.location or raw
   if type(item) ~= 'table' then return end
@@ -59,7 +74,14 @@ local function location(project, raw, relation, score, symbol, spots, distance)
   if type(uri) ~= 'string' or not vim.startswith(uri, 'file:') then return end
   local ok, path = pcall(vim.uri_to_fname, uri)
   local name = ok and scope.relative(project.root, path)
-  if not name or not project.names[name] or not project:locate(name) then return end
+  if not name or not project.names[name] then return end
+  if not project:locate(name) then return end
+  if not scope.within(prefix, name) then
+    -- A hierarchy may start at the origin outside the requested subtree.
+    -- Never emit that location as a result.
+    if relation == 'definition' then return item end
+    return
+  end
   local range = item.range or item.targetRange or item.targetSelectionRange
   local selected = raw.from and raw.fromRanges and raw.fromRanges[1] or item.selectionRange
     or item.targetSelectionRange or range
@@ -79,7 +101,7 @@ local function location(project, raw, relation, score, symbol, spots, distance)
   return item
 end
 
-local function run(project, buf, clients, points, symbol, done)
+local function run(project, buf, clients, points, symbol, op, prefix, done)
   local queue, requests, spots, seen, detached = {}, {}, {}, {}, {}
   local active, head, closed = 0, 1, false
   local interrupt, listener
@@ -105,37 +127,39 @@ local function run(project, buf, clients, points, symbol, done)
     local key = table.concat({ client.id, kind, item.uri, start.line, start.character or 0, item.name or '' }, '\0')
     if seen[key] then return end
     seen[key] = true
-    for _, method in ipairs(hierarchy[kind]) do
-      ask(client, method[1], { item = item }, function(raw)
-        local child = location(project, raw, method[2], 86 / depth, word, spots, depth)
-        if child then hierarchy_calls(client, kind, child, child.name or word, depth + 1) end
-      end, true)
-    end
+    local method = hierarchy[op][kind]
+    ask(client, method[1], { item = item }, function(raw)
+      local child = location(project, prefix, raw, method[2], 86 / depth, word, spots, depth)
+      if child then hierarchy_calls(client, kind, child, child.name or word, depth + 1) end
+    end, true)
   end
   local doc = { uri = vim.uri_from_bufnr(buf) }
   for _, client in ipairs(clients) do
-    if symbol then
+    if op == 'definition' and (#points == 0 or not client:supports_method('textDocument/definition', buf)) then
       ask(client, 'workspace/symbol', { query = symbol }, function(raw)
-        if raw.name == symbol then location(project, raw, 'definition', 100, symbol, spots, 1) end
+        if raw.name == symbol then location(project, prefix, raw, 'definition', 100, symbol, spots, 1) end
       end)
     end
     for _, pt in ipairs(points) do
       project:checkpoint()
-      local char = vim.str_utfindex(pt.line, client.offset_encoding or 'utf-16', pt.col, false)
-      local params = { textDocument = doc, position = { line = pt.row, character = char } }
-      for _, method in ipairs(methods) do
-        local m, score = method[1], method[2]
-        local args = m == 'references'
-          and vim.tbl_extend('force', params, { context = { includeDeclaration = false } }) or params
-        ask(client, 'textDocument/' .. m, args, function(raw)
-          location(project, raw, m == 'references' and 'reference' or m, score, pt.word, spots, 1)
-        end)
-      end
-      for kind in pairs(hierarchy) do
-        ask(client, 'textDocument/' .. kind, params, function(raw)
-          local item = location(project, raw, 'definition', 90, pt.word, spots, 1)
-          if item then hierarchy_calls(client, kind, item, pt.word, 1) end
-        end)
+      local line = api.nvim_buf_get_lines(buf, pt.row, pt.row + 1, false)[1] or ''
+      if line:sub(pt.col + 1, pt.col + #symbol) == symbol then
+        local char = vim.str_utfindex(line, client.offset_encoding or 'utf-16', pt.col, false)
+        local params = { textDocument = doc, position = { line = pt.row, character = char } }
+        for _, method in ipairs(methods[op]) do
+          local args = method == 'references'
+            and vim.tbl_extend('force', params, { context = { includeDeclaration = false } }) or params
+          ask(client, 'textDocument/' .. method, args, function(raw)
+            local relation = method == 'references' and 'reference' or method
+            location(project, prefix, raw, relation, 105, symbol, spots, 1)
+          end)
+        end
+        for kind in pairs(hierarchy[op] or {}) do
+          ask(client, 'textDocument/' .. kind, params, function(raw)
+            local item = location(project, prefix, raw, 'definition', 90, symbol, spots, 1)
+            if item then hierarchy_calls(client, kind, item, symbol, 1) end
+          end)
+        end
       end
     end
   end
@@ -196,19 +220,17 @@ local function run(project, buf, clients, points, symbol, done)
   drain()
 end
 
--- Consecutive and parallel queries for one symbol share all modalities.
 -- A changed consumer, even outside the source, invalidates the relationship.
-function M.resolve(project, symbol)
-  local origin, plan = project.origin, project.plan
-  local lsp = package.loaded['vim.lsp']
-  if not origin or not lsp or not api.nvim_buf_is_loaded(origin.buf)
-    or api.nvim_buf_get_name(origin.buf) ~= origin.path then return {} end
-  local clients = lsp.get_clients({ bufnr = origin.buf })
+-- A definition lookup never starts either hierarchy.
+local function resolve_buffer(project, buf, points, symbol, op, prefix)
+  if not api.nvim_buf_is_loaded(buf) then return {} end
+  local name = scope.relative(project.root, api.nvim_buf_get_name(buf))
+  if not name or not project.names[name] or not project:validate(name) then return {} end
+  local clients = vim.lsp.get_clients({ bufnr = buf })
   if #clients == 0 then return {} end
-  local points = positions(project, origin, plan, symbol)
-  local key = { project.revision, origin.buf, symbol or '' }
+  local key = { project.revision, buf, symbol, op, prefix }
   for _, client in ipairs(clients) do key[#key + 1] = client.id end
-  for _, pt in ipairs(points) do key[#key + 1] = { pt.row, pt.col, pt.word } end
+  for _, pt in ipairs(points) do key[#key + 1] = { pt.row, pt.col } end
   key = vim.fn.sha256(vim.json.encode(key))
   local cache = project.inventory.semantic
   if cache[key] then
@@ -229,12 +251,31 @@ function M.resolve(project, symbol)
       for _, wake in ipairs(pending) do wake(vim.deepcopy(spots)) end
     end
     project:run(function()
-      run(project, origin.buf, clients, points, symbol, done)
+      run(project, buf, clients, points, symbol, op, prefix, done)
       return true
     end, function(ok)
       if not ok then done({}, false) end
     end)
   end)
+end
+
+function M.resolve(project, symbol, op, prefix, positions)
+  if not package.loaded['vim.lsp'] then return {} end
+  local by_buffer, hits = {}, {}
+  for _, pt in ipairs(positions or {}) do
+    if pt.buf then
+      local list = by_buffer[pt.buf] or {}
+      list[#list + 1] = pt
+      by_buffer[pt.buf] = list
+    end
+  end
+  if not next(by_buffer) and op == 'definition' and project.origin then
+    by_buffer[project.origin.buf] = {}
+  end
+  for buf, points in pairs(by_buffer) do
+    vim.list_extend(hits, resolve_buffer(project, buf, points, symbol, op, prefix))
+  end
+  return hits
 end
 
 return M

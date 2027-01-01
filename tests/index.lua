@@ -29,12 +29,21 @@ local function verify(item, relation)
   assert(item.revision and item.fingerprint == vim.fn.sha256(item.text))
   assert(item.line <= item.last and item.relation == relation)
 end
+-- bufnr(string) falls back to pattern matching every open buffer on a
+-- miss. A project read should never do that for an unopened disk file.
+local bufnr, misses = vim.fn.bufnr, 0
+vim.fn.bufnr = function(name, ...)
+  if name == path then misses = misses + 1 end
+  return bufnr(name, ...)
+end
 local responses = batch({
   { op = 'read', path = './' .. filename, line = 0 },
   { op = 'read', path = filename, line = 1 },
   { op = 'search', query = word },
   { op = 'search', query = word:upper() },
 })
+vim.fn.bufnr = bufnr
+assert(misses == 0, 'scanned the buffer list for an unopened file')
 assert(#responses == 2 and responses[1].items[1].last == #rows)
 verify(responses[1].items[1], 'read')
 assert(#responses[2].items == #rows and not responses[2].next_offset)

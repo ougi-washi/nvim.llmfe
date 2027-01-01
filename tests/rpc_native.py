@@ -16,7 +16,26 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 REPO = Path(__file__).resolve().parents[1]
-ANSWER = '{"queries":[],"edits":[{"target":"file_1","before":"41","after":"42"}]}'
+
+
+def response(queries, edits):
+    # Native structured-output clients validate the entire session schema.
+    return json.dumps(
+        dict(
+            queries=queries,
+            edits=edits,
+            status="unverified",
+            risk="low",
+            findings=[],
+            required_targets=[],
+            assumptions=[],
+            questions=[],
+            verification=[],
+        )
+    )
+
+
+ANSWER = response([], [dict(target="file_1", before="41", after="42")])
 
 
 def responses_api(index, answer):
@@ -197,8 +216,8 @@ def test(name):
         query = dict(op="read", path=path, query="", line=1, count=0, offset=0)
         proposal = dict(target="file_1", before=source, after=value)
         server.answers = {
-            1: json.dumps(dict(queries=[query], edits=[])),
-            2: json.dumps(dict(queries=[], edits=[proposal])),
+            1: response([query], []),
+            2: response([], [proposal]),
         }
         server.calls = []
         server.instructions = []

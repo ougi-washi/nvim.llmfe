@@ -254,11 +254,11 @@ local function run()
 
   local context = require('llmfe.context')
   local function collect(options, prompt, expected_err)
-    local result, problem
+    local result, problem, project
     local request = type(prompt) == 'table' and prompt or resolve(prompt or 'simplify', options)
-    context.collect(options, origin, request, function(parts, err)
+    context.collect(options, origin, request, function(parts, err, view)
       assert(not result, 'multiple context callbacks')
-      result, problem = parts, err
+      result, problem, project = parts, err, view
     end)
     assert(not result, 'blocked on context')
     assert(vim.wait(2000, function() return result ~= nil end, 5), 'missing context callback')
@@ -269,7 +269,26 @@ local function run()
       assert(part.line >= 1 and #part.text > 0)
       by_path[part.path] = (by_path[part.path] or '') .. part.text
     end
-    return by_path, result, request
+    return by_path, result, request, project
+  end
+  local function lookup(options, operations, callback)
+    local initial, _, _, project = collect(options)
+    for name in pairs(initial) do eq('src/main.c', name) end
+    local queries, result = {}, nil
+    for _, op in ipairs(operations) do queries[#queries + 1] = { op = op, query = 'fast_allocate' } end
+    local protocol = require('llmfe.lookup')
+    protocol.batch(project, assert(protocol.decode({ queries = queries })).queries, function(batch, err)
+      assert(batch, project.failure or err)
+      result = {}
+      for _, matches in ipairs(batch) do
+        for _, item in ipairs(matches.items) do result[item.path] = item.text end
+      end
+      project:stop()
+      if callback then callback(result) end
+    end)
+    if callback then return function() project:stop() end end
+    assert(vim.wait(3000, function() return result ~= nil end, 5), 'missing lookup callback')
+    return result
   end
   local parts, chunks = collect({})
   eq(scope.read(path), parts['src/main.c'])
@@ -306,6 +325,20 @@ local function run()
   eq('src/util.h', parts['src/util.h'])
   eq('src/b.c', parts['src/b.c'])
   eq(scope.read(path), parts['src/main.c'])
+  write('guide-notes', { 'one', 'two', 'three', 'four', 'five' })
+  revision.hints = {
+    { path = 'guide-notes', line = 1, last = 3, explicit = true },
+    { path = 'guide-notes', line = 2, last = 5, explicit = true },
+    { path = 'src/space file.c', line = 1, last = 1, explicit = false },
+  }
+  parts, chunks = collect({}, revision)
+  local refreshed = {}
+  for _, part in ipairs(chunks) do
+    if part.path == 'guide-notes' then refreshed[#refreshed + 1] = part.text end
+  end
+  eq('one\ntwo\nthree\nfour\nfive', table.concat(refreshed, '\n'))
+  eq(nil, parts['src/space file.c'])
+  revision.hints = nil
   local restricted = vim.deepcopy(revision)
   restricted.instruction = '#src/util.h refine'
   collect({ exclude = { '**/util.h' } }, restricted, 'excluded')
@@ -330,7 +363,7 @@ local function run()
   dirty('src/old.c', 'gone(fast_allocate())', 'changed();')
   dirty('src/generated/protected.c', 'hidden()', 'secret(fast_allocate());')
   local before = api.nvim_buf_get_changedtick(buf)
-  parts = collect({ exclude = { '**/tests/**', '**/generated/**' } })
+  parts = lookup({ exclude = { '**/tests/**', '**/generated/**' } }, { 'references' })
   eq('int fast_allocate(void) { return 42; }', parts['src/alloc.c'])
   eq('new(fast_allocate());', parts['src/pending.c'])
   eq(nil, parts['src/ignored.c'])
@@ -392,13 +425,13 @@ local function run()
   end
   local client = assert(vim.lsp.start({ name = 'llmfe-test', cmd = server, root_dir = root }))
   assert(vim.wait(1000, function() return #vim.lsp.get_clients({ bufnr = buf }) > 0 end))
-  parts = collect({ exclude = { '**/denied.c' } })
+  parts = lookup({ exclude = { '**/denied.c' } }, { 'definition', 'consumers' })
   eq('struct definition {};', parts['src/definition.h'])
   eq('use_alias();', parts['src/caller.c'])
   eq(nil, parts['src/denied.c'])
   delay = true
   local delivered = false
-  local cancel = context.collect({}, origin, resolve('simplify'), function() delivered = true end)
+  local cancel = lookup({}, { 'consumers' }, function() delivered = true end)
   assert(vim.wait(2000, function() return release ~= nil end, 5))
   cancel()
   assert(vim.wait(1000, function() return stopped end, 5), 'LSP request was not cancelled')
@@ -409,15 +442,11 @@ local function run()
   -- must complete without a timer and without accepting late results.
   release = nil
   local fallback
-  context.collect({}, origin, resolve('simplify'), function(found, issue, project)
-    assert(not issue, issue)
-    fallback = found
-    project:stop()
-  end)
+  lookup({}, { 'consumers' }, function(found) fallback = found end)
   assert(vim.wait(2000, function() return release ~= nil end, 5))
   vim.lsp.get_client_by_id(client):stop(true)
   assert(vim.wait(2000, function() return fallback ~= nil end, 5), 'discovery waited for an exited LSP')
-  assert(vim.iter(fallback):any(function(item) return item.path == 'src/alloc.c' end))
+  eq('new(fast_allocate());', fallback['src/pending.c'])
 
   vim.bo[buf].filetype = 'c'
   if vim.treesitter.get_parser(buf) then
@@ -437,8 +466,9 @@ local function run()
   end
   local later = dirty('src/new-reference.c', 'no_match()', '// first')
   api.nvim_buf_set_lines(later, -1, -1, true, { 'latest(fast_allocate());' })
-  parts = collect({})
-  eq('// first\nlatest(fast_allocate());', parts['src/new-reference.c'])
+  parts = lookup({}, { 'references' })
+  eq('latest(fast_allocate());', parts['src/new-reference.c'])
+  for i = 1, 96 do eq('fast_allocate();', parts['many/use' .. i .. '.c']) end
 
   local declarations = {}
   for i = 1, 48 do

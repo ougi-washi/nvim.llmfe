@@ -144,6 +144,25 @@ function Project:process(argv, stdin, consume, environment)
   end)
 end
 
+-- Derive an rg operand from a permitted file, never a raw query path.
+-- The sorted inventory lets us skip absent and wholly excluded subtrees.
+function Project:search_directory(prefix)
+  if prefix == '' then return '.' end
+  local dir = prefix .. '/'
+  local first, last = 1, #self.files + 1
+  while first < last do
+    local mid = math.floor((first + last) / 2)
+    if self.files[mid] < dir then first = mid + 1 else last = mid end
+  end
+  local file = self.files[first]
+  if not file or not vim.startswith(file, dir) then return end
+  local name = file:sub(1, #prefix)
+  if scope.directory(self.root, name, self.exclude)
+    and not scope.ignored(self.root, name .. '/', self.rules, false, true) then
+    return './' .. name
+  end
+end
+
 -- Literal patterns go over stdin, never in a shell or command line.
 function Project:rg(args, input, consume)
   local cmd = {
@@ -226,6 +245,7 @@ function Project:index()
     end
   end
   self.files = vim.tbl_keys(self.names)
+  self.stats.files = #self.files
   table.sort(self.files)
   self.rule_names = {}
   for _, name in ipairs(self.files) do
@@ -284,12 +304,11 @@ function Project:locate(name)
     return nil, 'excluded'
   end
   local path = vim.fs.joinpath(self.root, name)
-  local buf = vim.fn.bufnr(path)
-  local loaded = buf > 0 and api.nvim_buf_is_loaded(buf) and api.nvim_buf_get_name(buf) == path
-  local absent = loaded and not uv.fs_lstat(path)
+  local buf = scope.loaded(path, self.live[name])
+  local absent = buf and not uv.fs_lstat(path)
   local ok, err = scope.allowed(self.root, path, self.exclude, absent)
   if not ok then return nil, err end
-  if loaded then
+  if buf then
     if vim.bo[buf].binary or vim.bo[buf].buftype ~= '' then return nil, 'binary' end
     return {
       path = path,
@@ -392,7 +411,7 @@ function Project:lines(name, consume)
       text = cached.text
     else
       self.stats.cache_misses = self.stats.cache_misses + 1
-      text, err = scope.read(src.path, src.absent)
+      text, err = scope.read(src.path, src.absent, src.buf)
       if not text then return nil, err end
       if M.sensitive(text) then return nil, 'excluded' end
       remember(self.root, src.path, src.key, text)
@@ -452,23 +471,6 @@ function Project:authorize(targets, indexed)
     if not ignored or rc ~= 1 or #ignored > 0 then return nil, 'excluded' end
   end
   return true
-end
-
--- Prefer matches by name, then show other verified root entries.
-function Project:catalog(terms)
-  local lead, other, seen = {}, {}, {}
-  for _, name in ipairs(self.files) do
-    local base = vim.fs.basename(name)
-    local root = name:match('^([^/]+/)') or name
-    if terms[base] or terms[base:match('^[^.]+')] then
-      if self:validate(name) then lead[#lead + 1] = name end
-    elseif not seen[root] and self:validate(name) then
-      other[#other + 1] = root
-      seen[root] = true
-    end
-    self:checkpoint()
-  end
-  return vim.list_extend(lead, other)
 end
 
 -- One-based line ranges. A missing or zero count requests the entire tail.

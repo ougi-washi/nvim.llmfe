@@ -28,6 +28,7 @@ local function large(kib, selection)
         local t = payload.targets[1]
         if req.stage == 'generate' then
           sent = #t.text
+          assert(#payload.context == 0, 'plain text selection pulled in the rest of its containing file')
           return cb(nil, { edits = { { target = t.id, before = 'old', after = 'new' } } })
         end
         local file = payload.files[1]

@@ -150,7 +150,7 @@ Esc         → pause · restore both markers
 |---|---|
 | Codex · OpenCode · Gemini ACP | One process · independent threads or sessions |
 | Local HTTP | Independent requests |
-| Pi · Claude Code | Parallel discovery · queued turns on one stream |
+| Pi · Claude Code | Parallel request preparation · queued turns on one stream |
 
 ```text
 requests    no plugin cap · provider capacity and rate limits apply
@@ -161,10 +161,20 @@ conflict    unrelated changes move anchors · overlapping edits rechecked
 
 ## Project context · on by default
 
-LLMFE sends each request in full. The provider's context window and service
-limits still apply. Investigation and correction can continue while the model
-makes progress. Use `:LLMFE!` to cancel the current request or `:LLMFE! all`
-to stop all requests, including queued work.
+LLMFE checks the project file list against ignore rules and permissions, then
+sends the full editable text, explicit `#path` references and applicable project
+guidance. For a selection it also includes the enclosing declaration when
+available. A whole-file edit can go straight to the model without searching
+the project for every identifier in the file.
+
+The model can request files, symbols, dependencies and Git history as needed.
+Related queries share searches. Refinements refresh evidence for the active
+change. A new edit starts without replaying lookups from earlier tasks.
+
+The provider's context window and service limits still apply. Investigation
+and correction can continue while the model makes progress. Use `:LLMFE!` to
+cancel the current request or `:LLMFE! all` to stop all requests, including
+queued work.
 
 Set `discovery = false` to disable automatic context, `#path` references and
 model lookups. The plugin still checks permissions and validates edits against
@@ -174,7 +184,7 @@ The plugin reuses a selection's previous decisions only when that selection matc
 ```text
 ,a  →  ❯ instruction  ↵
           │
-       ⠋ searching     selection + instruction + previous references
+       ⠋ searching     scope · #references · project instructions
           │
        ⠙ generating ◄─────────────────────────┐
           │                                  │
@@ -206,10 +216,10 @@ The plugin reuses a selection's previous decisions only when that selection matc
 
 | Evidence | Behavior |
 |---|---|
-| Project search | Ranked by identity, frequency, active edits, dependency distance, syntax and language-service evidence |
-| LSP | Attached servers · supported definition, declaration, implementation, reference, call and type hierarchy operations |
+| Project search | On request · ranked by identity, frequency, active edits, dependency distance, syntax and language-service evidence |
+| LSP | Attached servers · operations selected for the requested symbol relationship |
 | Fallback | Inferred lexical matches · dependency traversal with cycle detection · no claim of complete symbol resolution |
-| Git | Permitted current files · ordinary local `.git` directory · no deleted paths, alternates or external diff drivers |
+| Git | On request for permitted current files · ordinary local `.git` directory · no deleted paths, alternates or external diff drivers |
 | Provenance | `require("llmfe").context()` → path, range, source revision, digest, retrieval reason |
 | Resume | Replay interrupted lookups through current permissions · changed sources invalidate retained evidence |
 
@@ -228,7 +238,7 @@ approval       + path:line–last   ↵ ✓   ⌫ ✗   Esc ⏸
 | Before preview | Unique source matches · full files reconstructed together · baseline syntax comparison with installed parsers |
 | Additional scope | Existing, permitted, non-overlapping lines only · confirm each range before editing · refinements stay on one change |
 | Linked changes | `↔` marks likely dependencies · revalidate remaining changes after a different choice |
-| Semantic checks | LSP consumer warnings · optional trusted `semantic(files, phase, evidence)` → diagnostics · phases `baseline`, `proposal`, `final` |
+| Semantic checks | Check callers of removed or changed declarations and signatures · optional trusted `semantic(files, phase, evidence)` → diagnostics · phases `baseline`, `proposal`, `final` |
 | Execution | Discovery only by default · [authorized checks, cases, performance and isolation](doc/verification.md) |
 | Independent review | Codex, OpenCode, Gemini ACP, local HTTP · original request, constraints, evidence, before/after · no generator rationale |
 | Single-stream providers | Pi and Claude report fresh review unavailable · `"required"` blocks preview |
@@ -430,7 +440,7 @@ verification       target · requirement · condition · kind · example · expe
 
 ```sh
 make test                                        # headless · Python 3 · Git · rg
-make bench                                       # synthetic 3-hop retrieval · 3 warmups · 12 samples
+make bench                                       # 8,689 files · direct edit and three-hop lookup · rg and Lua
 make native ADAPTERS="codex opencode pi claude acp"  # installed CLIs · local synthetic APIs
 LLMFE_NATIVE_DEFAULTS=1 make native ADAPTERS="codex opencode pi claude acp"
 make live MODEL=/path/to/model.gguf              # local llama-server · CPU

@@ -1,6 +1,7 @@
 local collect = require('llmfe.context').collect
 local exploration = require('llmfe.exploration')
 local grounding = require('llmfe.grounding')
+local diagnostics = require('llmfe.diagnostics')
 local prompt = require('llmfe.prompt')
 local protocol = require('llmfe.protocol')
 local range = require('llmfe.range')
@@ -93,7 +94,7 @@ function Job:ask(stage, details)
     phase.checkpoint = ex.checkpoint
   end
   if continuing then context, history = {}, {} end
-  local batch = ex.enabled and { paths = ex.paths, results = ex.results } or nil
+  local batch = ex.enabled and { results = ex.results } or nil
   if fresh and not self.review_lookup and batch then
     -- Only excerpts, never implementation-model commentary or arguments.
     batch = { results = {} }
@@ -155,7 +156,7 @@ function Job:query(queries, stage, details)
   end
   local count = vim.tbl_count(files)
   self:show(count == 0 and 'searching' or ('reading %d file%s'):format(count, count == 1 and '' or 's'))
-  self.ex:query(queries, { reader = stage }, function(err)
+  self.ex:query(queries, { reader = stage, replaying = self.replaying }, function(err)
     if err then return self:finish(err) end
     self.asked = {}
     self.continuing = not self.replaying
@@ -168,6 +169,11 @@ end
 
 local function has_error(items)
   for _, item in ipairs(items) do if item.severity == 'error' then return true end end
+end
+
+local function checked_status(checked)
+  return { syntax = checked.syntax, semantic = checked.semantic, fingerprint = checked.fingerprint,
+    stale = checked.stale, diagnostics = checked.diagnostics }
 end
 
 function Job:receive(value)
@@ -228,8 +234,7 @@ function Job:receive(value)
           problem) then return self:correct(problem, diagnostics) end
         return self:finish(problem)
       end
-      r.validation = { syntax = checked.syntax, semantic = checked.semantic, fingerprint = checked.fingerprint,
-        stale = checked.stale, diagnostics = checked.diagnostics }
+      r.validation = checked_status(checked)
       if checked.stale then return self:finish('stale') end
       local ok, reason = report.trace(r, self.plan, value.verification, checked)
       if not ok then return self:finish(reason) end
@@ -256,6 +261,11 @@ function Job:findings(value)
     if has_error(found) then return self:correct('finding', found) end
     if value.status == 'blocked' then return self:finish('blocked') end
     if reviewing(self.stage) then
+      -- New witnesses from a reviewer's own lookups can raise risk even
+      -- when the provider continues to describe a small change as low risk.
+      if r.risk == 'low' or value.risk == 'high' then
+        r.risk = report.risk(value, self.checked, ex.project.evidence)
+      end
       if value.status == 'partial' then r.partial = true end
       if #self.criteria == 0 and #(value.verification or {}) > 0 then
         local ok, reason = report.trace(r, self.plan, value.verification, self.checked)
@@ -264,7 +274,6 @@ function Job:findings(value)
       end
       if self.stage == 'self_review' then
         r.reviews.self = 'reviewed'
-        if value.risk and value.risk ~= 'low' then r.risk = value.risk end
         return self:independent()
       end
       r.reviews.independent = 'reviewed'
@@ -301,7 +310,7 @@ function Job:expand(items)
     end)
 end
 
--- Search consumers of identifiers removed by a significant proposal.
+-- Search direct consumers only for removed or changed declarations.
 -- Absence of a consumer is not proof that the change is compatible.
 function Job:investigate_impact()
   local r, ex = self.report, self.ex
@@ -309,25 +318,20 @@ function Job:investigate_impact()
     report.gap(r, 'no changes')
     return self:finish(r.metrics.corrections > 0 and 'blocked' or nil)
   end
-  if not self.session.caps.review or not ex.enabled or r.risk == 'low' then return self:verify() end
-  local words, queries = {}, {}
-  for _, h in ipairs(self.checked.hunks) do
-    local after = table.concat(h.variants[1], '\n')
-    for word in table.concat(h.old, '\n'):gmatch('[%a_\128-\255][%w_\128-\255]*') do
-      if not words[word] and not after:find(word, 1, true) then
-        words[word] = true
-        queries[#queries + 1] = { op = 'consumers', query = word }
-      end
-    end
-  end
-  if #queries == 0 then return self:verify() end
-  local parsed = protocol.decode({ queries = queries })
-  if not parsed then return self:finish('schema') end
-  self:show('searching')
-  ex:query(parsed.queries, { optional = true, reader = 'impact' }, function(err)
-    if err and err ~= 'context' then return self:finish(err) end
-    if ex.policy ~= ex.project.policy then return self:finish('context') end
-    self:verify()
+  if not self.session.caps.review or not ex.enabled then return self:verify() end
+  ex.project:run(function() return diagnostics.consumers(self.checked, ex.project) end, function(queries, positions)
+    if not queries then return self:finish(positions) end
+    if #queries == 0 then return self:verify() end
+    local parsed = protocol.decode({ queries = queries })
+    if not parsed then return self:finish('schema') end
+    self:show('searching')
+    ex:query(parsed.queries, { optional = true, reader = 'impact', positions = positions }, function(err)
+      if err and err ~= 'context' then return self:finish(err) end
+      if ex.policy ~= ex.project.policy then return self:finish('context') end
+      diagnostics.references(self.checked, self.plan)
+      if r.risk == 'low' then r.risk = report.risk({}, self.checked, ex.project.evidence) end
+      self:verify()
+    end)
   end)
 end
 
@@ -432,9 +436,6 @@ function Job:present()
       return self:finish('stale')
     end)
   end
-  for _, d in ipairs(self.checked.diagnostics) do
-    if d.source == 'references' then report.gap(r, 'consumer compatibility') end
-  end
   if #self.criteria == 0 then report.gap(r, 'criteria unavailable') end
   if r.verification.status == 'passed' then
     for _, req in ipairs(r.requirements) do
@@ -450,6 +451,10 @@ function Job:present()
     if not current then return self:finish(err) end
     if not current.stale and current.fingerprint ~= self.checked.fingerprint then return self:finish('stale') end
     self.checked = current
+    r.validation = checked_status(current)
+    for _, d in ipairs(current.diagnostics) do
+      if d.source == 'references' then report.gap(r, 'consumer compatibility') end
+    end
     self:finish(current.stale and 'stale' or nil)
   end)
 end

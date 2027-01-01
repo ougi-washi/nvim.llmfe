@@ -22,15 +22,10 @@ local function allowed(plan, t)
   return true
 end
 
-local function loaded(path)
-  local buf = vim.fn.bufnr(path)
-  if buf > 0 and api.nvim_buf_is_loaded(buf) and api.nvim_buf_get_name(buf) == path then return buf end
-end
-
 -- Use the same source identity as project excerpts. This inspection reads
 -- only metadata and must be preceded by a scope check.
 function M.revision(path, buf)
-  buf = buf or loaded(path)
+  buf = buf or scope.loaded(path)
   if buf then return ('b:%d:%d'):format(buf, api.nvim_buf_get_changedtick(buf)) end
   local stat = vim.uv.fs_lstat(path)
   if stat then return vim.fn.sha256(require('llmfe.inventory').stamp(stat)) end
@@ -41,7 +36,7 @@ end
 function M.source(plan, t, previous)
   local ok, err = allowed(plan, t)
   if not ok then return nil, err end
-  local buf = t.buf or (t.span and t.span.buf) or (t.path ~= '' and loaded(t.path) or nil)
+  local buf = t.buf or (t.span and t.span.buf) or (t.path ~= '' and scope.loaded(t.path) or nil)
   local revision, text, ft
   if buf then
     if not api.nvim_buf_is_loaded(buf) or api.nvim_buf_get_name(buf) ~= t.path or vim.bo[buf].buftype ~= '' then
@@ -147,7 +142,7 @@ function M.snapshot(origin, plan, project)
       t.linewise = t.span.linewise
       if not scope.is_text(t.text) then return nil, 'binary' end
     elseif t.kind ~= 'new' then
-      t.buf = t.path == '' and origin.buf or loaded(t.path)
+      t.buf = t.path == '' and origin.buf or scope.loaded(t.path)
       if not t.buf and (t.bind_absent or t.path == '') then return nil, 'missing' end
     end
     local source, err = M.source(plan, t)
@@ -224,7 +219,7 @@ function M.bind(plan, hunks, h, loaded_only)
   local ok, err = allowed(plan, t)
   if not ok then return nil, err end
   if not t.buf then
-    local buf = loaded(t.path)
+    local buf = scope.loaded(t.path)
     if not buf and loaded_only then return end
     if not buf then
       local previous = vim.fn.bufnr(t.path)

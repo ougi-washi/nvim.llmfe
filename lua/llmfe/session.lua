@@ -46,19 +46,6 @@ function Session:reviewer()
   if not self.retains_context then return self end
 end
 
-function Session:references(root, exclude, targets)
-  local refs, related = {}, {}
-  for _, t in ipairs(targets) do
-    related[t.relative or ''] = true
-  end
-  for _, record in ipairs(self:history(root, exclude)) do
-    for _, ref in ipairs(record.references or {}) do
-      if ref.explicit or related[record.path] then refs[#refs + 1] = ref end
-    end
-  end
-  return memory.references(refs)
-end
-
 function Session:record(root, decision)
   if not self:project(root):append(decision) then self.warning = 'state' end
 end

@@ -1,5 +1,5 @@
 -- This is the only query surface exposed to a provider. All paths are
--- relative to an existing, filtered inventory. No paths are command arguments.
+-- relative to an existing, filtered inventory.
 local scope = require('llmfe.scope')
 local history = require('llmfe.history')
 local retrieval = require('llmfe.retrieval')
@@ -88,8 +88,6 @@ function M.decode(value)
   return { queries = queries }
 end
 
-local function within(path, name) return path == '' or path == name or vim.startswith(name, path .. '/') end
-
 local function matcher(query)
   local lower = query:lower()
   if not lower:find('[*?%[%]{}]') then
@@ -138,7 +136,7 @@ local function names(project, q)
   local directories = {}
   for _, name in ipairs(project.files) do
     project:checkpoint()
-    if within(q.path, name) and (not match or match(name)) then
+    if scope.within(q.path, name) and (not match or match(name)) then
       local dir
       if q.op == 'list' then
         local first = name:find('/', #q.path + (q.path == '' and 1 or 2), true)
@@ -173,11 +171,30 @@ local function matching(line, word, exact)
   end
 end
 
-local function search(project, q)
-  local result, add, begin_file = page(q)
+-- The first worker performs a shared scan. Other workers can read unrelated
+-- files or wait for that scan without holding up the event loop.
+local function shared(group, fn)
+  if group.result then return group.result end
+  if group.waiting then
+    return coroutine.yield(function(resume) table.insert(group.waiting, resume) end)
+  end
+  group.waiting = {}
+  group.result = fn()
+  for _, wake in ipairs(group.waiting) do wake(group.result) end
+  group.waiting = nil
+  return group.result
+end
+
+local function paths_for(project, prefix, patterns)
+  if project.names[prefix] then return { prefix } end
   local paths = project.files
-  if project.has_rg then
-    local output, code = project:rg({ '-l', '-i', '-F', '--file=-', '.' }, q.query .. '\n')
+  -- Compiling a very long case-folded literal in rg can take seconds.
+  -- For those use the same complete literal matching as for live buffers.
+  if project.has_rg and vim.iter(patterns):all(function(s) return #s <= 4096 end) then
+    local dir = project:search_directory(prefix)
+    if not dir then return {} end
+    local input = table.concat(patterns, '\n') .. '\n'
+    local output, code = project:rg({ '-l', '-i', '-F', '--file=-', '--', dir }, input)
     if output and (code == 0 or code == 1) then
       local matches = {}
       for name in output:gmatch('[^%z]+') do
@@ -190,11 +207,50 @@ local function search(project, q)
       paths = vim.tbl_keys(matches)
     end
   end
+  return paths
+end
+
+-- Tokenize each matching line once for an entire batch of exact identifier
+-- lookups. Publish staged hits only after validating even the final byte.
+local function references(project, group)
+  local found = {}
+  for word in pairs(group.terms) do found[word] = {} end
+  for _, name in ipairs(paths_for(project, group.path, vim.tbl_keys(group.terms))) do
+    if scope.within(group.path, name) then
+      local staged = {}
+      local ok = project:lines(name, function(line, row)
+        for word in line:lower():gmatch('[%w_\128-\255]+') do
+          if found[word] then
+            local rows = staged[word] or {}
+            if #rows == 0 or rows[#rows].line ~= row then
+              rows[#rows + 1] = { path = name, line = row, text = line }
+            end
+            staged[word] = rows
+          end
+        end
+      end)
+      if ok then
+        for word, rows in pairs(staged) do found[word][name] = rows end
+      end
+    end
+    project:checkpoint()
+  end
+  return found
+end
+
+local function search(project, q, batch)
+  local result, add, begin_file = page(q)
   local word = q.query:lower()
+  local group = batch and batch.references[q.path]
+  local files
+  if group and group.terms[word] and q.op == 'references' and q.count == 0 and q.offset == 0 then
+    files = shared(group, function() return references(project, group) end)[word]
+  end
+  local paths = files and vim.tbl_keys(files) or paths_for(project, q.path, { q.query })
   local folder = vim.fs.dirname(project.source or '')
   local scores, ranked = {}, {}
   for _, name in ipairs(paths) do
-    if within(q.path, name) then
+    if scope.within(q.path, name) then
       local base = vim.fs.basename(name):lower()
       local buf = project.live[name]
       scores[name] = (base == word and 16 or base:find(word, 1, true) and 8 or 0)
@@ -211,17 +267,16 @@ local function search(project, q)
   end)
   for _, name in ipairs(ranked) do
     project:checkpoint()
-    local rollback, full = begin_file(), false
-    local valid = project:lines(name, function(line, row)
-      if full then return end
-      if matching(line, word, q.op == 'references') then
-        full = add({ path = name, line = row, text = line })
-      end
-    end)
-    if not valid then
-      rollback()
-    elseif full then
-      return result
+    if files then
+      for _, item in ipairs(files[name]) do add(vim.tbl_extend('force', {}, item)) end
+    else
+      local rollback, full = begin_file(), false
+      local valid = project:lines(name, function(line, row)
+        if not full and matching(line, word, q.op == 'references') then
+          full = add({ path = name, line = row, text = line })
+        end
+      end)
+      if not valid then rollback() elseif full then return result end
     end
   end
   return result
@@ -229,54 +284,70 @@ end
 
 local definitions = { definition = true, declaration = true, implementation = true, typeDefinition = true,
   inherited = true, subtype = true }
-local function symbolic(project, q)
-  local word = q.query:match('([%w_\128-\255]+)[^%w_\128-\255]*$') or q.query
-  local spots = semantic.resolve(project, word)
-  local known, seen, ranges = {}, {}, {}
+local function last_word(text) return text:match('([%w_\128-\255]+)[^%w_\128-\255]*$') or text end
+
+local function symbolic(project, q, batch)
+  local word = last_word(q.query)
+  local op = batch.impact and 'impact' or q.op
+  local semantic_hits = semantic.resolve(project, word, op, q.path, batch.positions[word])
+  local spots = retrieval.locations(project, semantic_hits)
+  local known, seen = { [word] = true }, {}
   local result, add = page(q)
-  local terms, distance = { [word] = 8 }, 1
-  -- Follow each new symbol once. Different hits can describe the same
-  -- enclosing function, so return and traverse each excerpt only once.
-  while next(terms) do
-    for term in pairs(terms) do known[term] = true end
-    retrieval.rank(project, terms, spots, 1 / distance, distance)
-    retrieval.enrich(project, spots, q.op)
-    local pending, full = {}, false
+  local distance, terms = 1, { [word] = 'dependencies' }
+  local group = batch.groups[q.path]
+  local matches = shared(group, function() return retrieval.match(project, group.terms, group) end)
+  local declarations = {}
+  if batch.impact then
+    for _, pt in ipairs(batch.positions[word] or {}) do
+      if pt.path then declarations[pt.path .. '\0' .. (pt.row + 1)] = true end
+    end
+  end
+  while true do
+    for term in pairs(terms) do
+      if matches[term] then vim.list_extend(spots, matches[term]) end
+    end
+    retrieval.order(spots, q.op)
+    local pending = {}
     for _, hit in ipairs(spots) do
       local role = hit.relation
-      local caller = role == 'caller' or role == 'reference'
-      local lexical = not role and hit.score > 0
-      local key = hit.path .. '\0' .. hit.row
-      if within(q.path, hit.path) and not seen[key] and role ~= 'filename' then
-        local include = q.op == 'consumers' and (caller or lexical)
-          or q.op == 'dependencies' and (distance > 1 or role == 'callee' or role == 'inherited')
-          or q.op ~= 'dependencies' and q.op ~= 'consumers' and (definitions[role] or lexical)
-        if include or q.op == 'dependencies' and (definitions[role] or lexical) then
-          seen[key] = true
-          local part = syntax.extract(project, hit)
-          if part then
-            local range = table.concat({ part.path, part.line, part.last }, '\0')
-            if not ranges[range] then
-              ranges[range] = true
-              if q.op == 'dependencies' then retrieval.follow(project, pending, known, part, hit) end
-              if include then
-                part.symbol, part.distance = hit.symbol, hit.distance
-                part.relation = role or (q.op == 'consumers' and 'consumers' or 'identifier')
-                part.method = hit.method or 'lexical'
-                full = add(part)
-                if full then break end
-              end
-            end
+      local include
+      if q.op == 'consumers' then
+        include = role == 'caller' or role == 'reference' or role == 'subtype'
+          or not role and not declarations[hit.path .. '\0' .. hit.row]
+      elseif q.op == 'dependencies' then
+        include = not role or role == 'callee' or role == 'inherited' or role == 'typeDefinition'
+          or distance > 1 and definitions[role]
+        -- Several tokens can be defined in the same excerpt. Expand the
+        -- matching edges even if another hit already emitted this range.
+        for name in pairs(hit.children or {}) do
+          if not known[name] then
+            pending[name], known[name] = 'dependencies', true
           end
+        end
+      else
+        include = not role or definitions[role]
+      end
+      local item = hit.part
+      local key = table.concat({ item.path, item.line, item.last }, '\0')
+      local witness = hit.method == 'lsp' and role == 'definition'
+      if witness or include and not seen[key] then
+        local part = vim.tbl_extend('force', {}, item)
+        part.symbol, part.distance = hit.symbol, hit.distance or distance
+        part.relation = role or (q.op == 'consumers' and 'consumers' or 'identifier')
+        part.method = hit.method or 'lexical'
+        if witness then retrieval.observe(project, part) end
+        if include and not seen[key] then
+          seen[key] = true
+          if add(part) then return result end
+          if part.method == 'lexical' then result.inferred = true end
         end
       end
       project:checkpoint()
     end
-    if full then break end
+    if not next(pending) then return result end
     spots, terms, distance = {}, pending, distance + 1
+    matches = retrieval.match(project, terms, group)
   end
-  if #result.items > 0 and result.items[1].method == 'lexical' then result.inferred = true end
-  return result
 end
 
 local function previous(project, q)
@@ -292,17 +363,19 @@ local function previous(project, q)
   return result
 end
 
-local function lookup(project, q)
-  if
-    q.path ~= ''
+local function denied(project, q)
+  return q.path ~= ''
     and (q.path:match('^[/~]') or q.path:match('^%a:') or scope.excluded(q.path, project.exclude))
-  then
+end
+
+local function lookup(project, q, batch)
+  if denied(project, q) then
     return { op = q.op, items = {}, error = 'unavailable' }
   end
   if q.op == 'list' or q.op == 'find' then return names(project, q) end
   if q.op == 'history' then return previous(project, q) end
-  if symbols[q.op] then return symbolic(project, q) end
-  if q.op == 'references' or q.op == 'search' then return search(project, q) end
+  if symbols[q.op] then return symbolic(project, q, batch) end
+  if q.op == 'references' or q.op == 'search' then return search(project, q, batch) end
   local first, count = q.line, q.count
   if q.op == 'expand' then
     if count > 0 then
@@ -324,18 +397,18 @@ end
 
 -- A missed exact reference may be an alias or a moved file. Only return
 -- alternatives which pass the same project permissions as an initial read.
-local function query(project, q)
-  local result = lookup(project, q)
+local function query(project, q, batch)
+  local result = lookup(project, q, batch)
   if #result.items > 0 or result.error or q.offset > 0 then return result end
   local alternative
   if q.op == 'read' or q.op == 'expand' then
     alternative = { op = 'find', query = vim.fs.basename(q.path), path = '', count = 0, offset = 0 }
-  elseif q.op == 'references' or q.op == 'search' or symbols[q.op] then
-    local word = q.query:match('([%w_\128-\255]+)[^%w_\128-\255]*$') or q.query
-    alternative = { op = 'search', query = word, path = '', count = q.count, offset = 0 }
-    if q.op == 'search' and word == q.query and q.path == '' then alternative.op = 'find' end
+  elseif q.op == 'search' or q.op == 'references' and last_word(q.query) ~= q.query then
+    local word = last_word(q.query)
+    alternative = { op = 'search', query = word, path = q.path, count = q.count, offset = 0 }
+    if q.op == 'search' and word == q.query then alternative.op = 'find' end
   elseif q.op == 'find' and not q.query:find('[*?]') then
-    alternative = { op = 'search', query = q.query, path = '', count = q.count, offset = 0 }
+    alternative = { op = 'search', query = q.query, path = q.path, count = q.count, offset = 0 }
   end
   if alternative then
     result = lookup(project, alternative)
@@ -344,20 +417,27 @@ local function query(project, q)
   return result
 end
 
-local function cached(project, q)
-  local key, inventory = signature(q), project.inventory
+local function saved(project, q)
+  -- Language servers can attach or detach without a source change.
+  -- Reuse lexical postings and client-specific semantic evidence separately.
+  if symbols[q.op] then return end
+  local key = signature(q)
+  local inventory = project.inventory
   local previous = project.queries[key]
   if previous and previous.revision == project.revision then
-    local result = vim.deepcopy(previous.result)
+    return previous.result
+  end
+  if inventory.revision == project.revision then return inventory.negative[key] end
+end
+
+local function cached(project, q, batch)
+  local previous = batch.saved[q]
+  if previous then
+    local result = vim.deepcopy(previous)
     result.cached = true
     return result
   end
-  if inventory.revision == project.revision and inventory.negative[key] then
-    local result = vim.deepcopy(inventory.negative[key])
-    result.cached = true
-    return result
-  end
-  local result = query(project, q)
+  local result = query(project, q, batch)
   result.revision = project.revision
   for _, item in ipairs(result.items) do
     project:checkpoint()
@@ -366,6 +446,8 @@ local function cached(project, q)
       if result.op == 'references' then item.symbol, item.method = q.query, 'lexical' end
     end
   end
+  if symbols[q.op] then return result end
+  local key, inventory = signature(q), project.inventory
   if #result.items == 0 and inventory.revision == project.revision then
     if vim.tbl_count(inventory.negative) >= 256 then inventory.negative = {} end
     inventory.negative[key] = vim.deepcopy(result)
@@ -428,13 +510,13 @@ local function observe(project, result)
 end
 
 -- Schedule independent queries concurrently and publish them in request order.
-local function dispatch(project, queries, cb)
+local function dispatch(project, queries, cb, batch)
   local results, pending, next_job, failed = {}, #queries, 1, false
   local function finish()
     project:run(function()
       for i, result in ipairs(results) do
         result.index = i
-        record_miss(project, queries[i], result)
+        if not batch.impact then record_miss(project, queries[i], result) end
       end
       for _, result in ipairs(results) do observe(project, result) end
       return results
@@ -444,7 +526,7 @@ local function dispatch(project, queries, cb)
     local index = next_job
     if index > #queries or failed then return end
     next_job = next_job + 1
-    project:run(function() return cached(project, queries[index]) end, function(result, err)
+    project:run(function() return cached(project, queries[index], batch) end, function(result, err)
       if failed then return end
       if err then
         failed = true
@@ -457,11 +539,44 @@ local function dispatch(project, queries, cb)
   for _ = 1, math.min(#queries, 4) do work() end
 end
 
-function M.batch(project, queries, cb)
+-- All compatible symbol operations share one search per requested
+-- subtree, independent of the number of symbols, methods or pages.
+local function prepare(project, queries, options)
+  local batch = { groups = {}, references = {}, saved = {}, impact = options and options.reader == 'impact' }
+  if batch.impact then batch.positions = options.positions or {} end
+  local words = {}
+  for _, q in ipairs(queries) do
+    local previous = saved(project, q)
+    if previous then
+      batch.saved[q] = previous
+    elseif q.op == 'references' and q.count == 0 and q.offset == 0 and not denied(project, q)
+      and q.query:match('^[%w_\128-\255]+$') then
+      local group = batch.references[q.path] or { path = q.path, terms = {} }
+      batch.references[q.path] = group
+      group.terms[q.query:lower()] = true
+    elseif symbols[q.op] and not denied(project, q) then
+      local word = last_word(q.query)
+      local group = batch.groups[q.path] or { path = q.path, terms = {} }
+      batch.groups[q.path] = group
+      words[word] = true
+      if q.op == 'dependencies' then group.follow = true end
+      if not group.terms[word] or q.op == 'dependencies' then group.terms[word] = q.op end
+    end
+    project:checkpoint()
+  end
+  if next(words) and not batch.impact then batch.positions = semantic.positions(project, words) end
+  return batch
+end
+
+function M.batch(project, queries, cb, options)
   if #queries == 0 then return cb(nil, 'schema') end
-  project:run(function() return project:index() end, function(ok, err)
-    if not ok then return cb(nil, err) end
-    dispatch(project, queries, cb)
+  project:run(function()
+    local ok, err = project:index()
+    if not ok then return nil, err end
+    return prepare(project, queries, options)
+  end, function(batch, err)
+    if not batch then return cb(nil, err) end
+    dispatch(project, queries, cb, batch)
   end)
 end
 

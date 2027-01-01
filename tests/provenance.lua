@@ -47,18 +47,14 @@ local context, issue, project
 require('llmfe.context').collect({}, origin, plan, function(parts, err, p) context, issue, project = parts, err, p end)
 assert(vim.wait(4000, function() return context ~= nil end, 5))
 assert(not issue, project.failure or issue)
-local found, snapshots = {}, {}
+local found = {}
 for _, item in ipairs(context) do
   assert(item.revision and item.fingerprint == vim.fn.sha256(item.text) and item.line <= item.last)
   assert(not item.text:find(private, 1, true) and not item.text:find(third, 1, true))
-  if item.snapshot then
-    snapshots[item.snapshot] = item.text
-    assert(item.path == name and item.revision:find('git:', 1, true) == 1)
-  else
-    found[item.path] = item.relation
-  end
+  assert(not item.snapshot, 'unrequested Git history')
+  found[item.path] = item.relation
 end
-assert(snapshots.HEAD == word .. ' ' .. first and snapshots.index == word .. ' ' .. second)
+assert(#context == 5, 'unrequested project files')
 assert(found['AGENTS.md'] == 'instructions' and found[dir .. '/AGENTS.md'] == 'instructions')
 assert(found['.editorconfig'] == 'conventions' and found['docs/ARCHITECTURE.md'] == 'constraints')
 assert(found['README.md'] == 'validation' and #project.evidence.contracts == 5)
@@ -68,6 +64,7 @@ local queries = assert(lookup.decode({ queries = {
   { op = 'history', path = sensitive },
   { op = 'history', path = excluded },
   { op = 'history', path = large },
+  { op = 'history', path = name },
 } })).queries
 local results
 lookup.batch(project, queries, function(value, err) results, issue = value, err end)
@@ -77,6 +74,13 @@ assert(#results[1].items == 1 and results[1].items[1].snapshot == 'HEAD')
 assert(#results[2].items == 0 and #results[3].items == 0)
 local big = results[4].items
 assert(#big == 2 and big[1].text == second .. padding and big[2].text == first .. padding, 'large Git before-images missing')
+local snapshots = {}
+for _, item in ipairs(results[5].items) do
+  assert(item.path == name and item.revision:find('git:', 1, true) == 1)
+  assert(item.fingerprint == vim.fn.sha256(item.text) and item.line <= item.last)
+  snapshots[item.snapshot] = item.text
+end
+assert(snapshots.HEAD == word .. ' ' .. first and snapshots.index == word .. ' ' .. second)
 assert(not vim.json.encode(results):find(private, 1, true))
 assert(vim.fn.readfile(path)[1] == word .. ' ' .. third and vim.fn.getline(1) == word .. ' ' .. unsaved)
 project:stop()

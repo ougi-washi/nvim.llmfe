@@ -1,4 +1,5 @@
 local M = {}
+local impact = require('llmfe.impact')
 local scope = require('llmfe.scope')
 local targets = require('llmfe.targets')
 
@@ -41,7 +42,7 @@ local function parse(lang, text, fingerprint, need_tree)
     slots[next_slot], cache[key] = key, errors
     next_slot = next_slot % 64 + 1
   end
-  if need_tree then trees[key] = root end
+  trees[key] = root
   return errors, root
 end
 
@@ -56,15 +57,14 @@ local function added(before, after, visit)
   end
 end
 
-local function syntax(file, out, roots)
+local function syntax(file, out)
   if not file.ft or file.ft == '' then return 'unavailable' end
   local lang = vim.treesitter.language.get_lang(file.ft)
   if not lang then return 'unavailable' end
-  local ok, baseline, before = pcall(parse, lang, file.before, file.fingerprint, roots)
+  local ok, baseline = pcall(parse, lang, file.before, file.fingerprint)
   if not ok then return 'unavailable' end
-  local parsed, errors, after = pcall(parse, lang, file.after, file.after_fingerprint, roots)
+  local parsed, errors = pcall(parse, lang, file.after, file.after_fingerprint)
   if not parsed then return 'unavailable' end
-  if roots then roots[file.path] = { before = before, after = after } end
   local status = 'passed'
   added(baseline, errors, function(item)
     status = 'failed'
@@ -74,6 +74,48 @@ local function syntax(file, out, roots)
     }
   end)
   return status
+end
+
+-- Input to direct consumer queries and to the compatibility diagnostic must
+-- agree even when a moved declaration is no longer on its original line.
+local function changes(report, file, project)
+  report.declarations = report.declarations or {}
+  report.regions = report.regions or impact.regions(report.hunks)
+  local known = report.declarations[file.path]
+  if known then return known end
+  local roots
+  if file.syntax == 'passed' then
+    local lang = vim.treesitter.language.get_lang(file.ft)
+    local _, before = parse(lang, file.before, file.fingerprint, true)
+    local _, after = parse(lang, file.after, file.after_fingerprint, true)
+    roots = { before = before, after = after }
+  end
+  known = impact.changes(file, roots, project, report.regions[file.path])
+  report.declarations[file.path] = known
+  return known
+end
+
+function M.consumers(report, project)
+  local queries, positions = {}, {}
+  for _, file in ipairs(report.files) do
+    if not file.new then
+      local buf = project.live[file.path]
+      for word, entries in pairs(changes(report, file, project)) do
+        local points = positions[word]
+        if not points then
+          points = {}
+          positions[word] = points
+          queries[#queries + 1] = { op = 'consumers', query = word }
+        end
+        for _, entry in ipairs(entries) do
+          points[#points + 1] = { path = file.path, buf = buf, row = entry.row, col = entry.col }
+        end
+        project:checkpoint()
+      end
+    end
+  end
+  table.sort(queries, function(a, b) return a.query < b.query end)
+  return queries, positions
 end
 
 local levels = { 'error', 'warning', 'info', 'hint' }
@@ -102,38 +144,19 @@ local function inspect(adapter, report, plan, phase)
   return diagnostics
 end
 
--- Compare only declaration fields exposed by the grammar. Do not infer a
--- signature from punctuation, or from another symbol on a nearby line.
-local function signature(root, source, lines, fact)
-  for line = fact.line, math.min(fact.last, #lines) do
-    for start, word in lines[line]:gmatch('()([%w_\128-\255]+)') do
-      if word == fact.symbol then
-        local row, col = line - 1, start - 1
-        local node = root:named_descendant_for_range(row, col, row, col + #word)
-        local parts = {}
-        while node and node:parent() do
-          local body = node:field('body')[1]
-          if body and vim.treesitter.is_in_node_range(body, row, col) then break end
-          for _, key in ipairs({ 'parameters', 'type_parameters', 'type', 'return_type' }) do
-            local field = node:field(key)[1]
-            if field then parts[#parts + 1] = vim.treesitter.get_node_text(field, source):gsub('%s+', '') end
-          end
-          if body then break end
-          node = node:parent()
-        end
-        if #parts > 0 then return table.concat(parts, '\0') end
-      end
-    end
-  end
-end
-
 -- LSP references are evidence about the original document. A removed
 -- definition and an unchanged use warrant review, not a claim that type
 -- checking succeeded or failed. Ignore renamed, stale and unobserved uses.
-local function references(report, plan, roots)
+function M.references(report, plan)
   local evidence = plan.evidence
-  if not evidence or not next(evidence.inspected_callers or {}) then return end
-  local files, original, remaining, updated, affected = {}, {}, {}, {}, {}
+  if not evidence or not next(evidence.inspected_callers or {}) or not next(evidence.resolved_symbols or {}) then
+    return
+  end
+  -- A targeted lookup can add callers after the initial syntax check.
+  for i = #report.diagnostics, 1, -1 do
+    if report.diagnostics[i].source == 'references' then table.remove(report.diagnostics, i) end
+  end
+  local files, original, remaining, affected = {}, {}, {}, {}
   for _, file in ipairs(report.files) do files[file.path] = file end
   local function excerpt(file, item)
     if item.revision ~= file.revision then return end
@@ -149,19 +172,18 @@ local function references(report, plan, roots)
   for _, item in ipairs(evidence.resolved_symbols or {}) do
     local file = files[item.path]
     if file and item.method == 'lsp' and item.symbol and item.matched and excerpt(file, item) then
-      if not remaining[file] then
-        local words = {}
-        for word in file.after:gmatch('[%w_\128-\255]+') do words[word] = true end
-        remaining[file] = words
-      end
       local reason
-      if not remaining[file][item.symbol] then
-        reason = 'removed symbol'
-      elseif roots[file.path] then
-        updated[file] = updated[file] or vim.split(file.after, '\n', { plain = true })
-        local old = signature(roots[file.path].before, file.before, original[file], item)
-        local new = signature(roots[file.path].after, file.after, updated[file], item)
-        if old and new and old ~= new then reason = 'changed signature' end
+      for _, change in ipairs(changes(report, file)[item.symbol] or {}) do
+        if change.row >= item.line - 1 and change.row < item.last then reason = change.reason break end
+      end
+      -- An LSP may resolve a definition the installed grammar didn't name.
+      if not reason then
+        if not remaining[file] then
+          local words = {}
+          for word in file.after:gmatch('[%w_\128-\255]+') do words[word] = true end
+          remaining[file] = words
+        end
+        if not remaining[file][item.symbol] then reason = 'removed symbol' end
       end
       if reason then affected[item.symbol] = { fact = item, reason = reason } end
     end
@@ -196,18 +218,16 @@ function M.check(report, plan, config, phase)
   local out = report.diagnostics
   report.syntax, report.semantic = 'skipped', 'skipped'
   if #report.files == 0 or report.stale then return end
-  local facts = plan.evidence or {}
-  local roots = next(facts.resolved_symbols or {}) and next(facts.inspected_callers or {}) and {} or nil
   local checked, problem = 0, nil
   for _, file in ipairs(report.files) do
-    file.syntax = syntax(file, out, roots)
+    file.syntax = syntax(file, out)
     if file.syntax == 'failed' then problem = 'syntax' end
     if file.syntax ~= 'unavailable' then checked = checked + 1 end
   end
   report.syntax = problem and 'failed' or checked == 0 and 'unavailable'
     or checked == #report.files and 'passed' or 'partial'
   if problem then return problem end
-  if roots then references(report, plan, roots) end
+  M.references(report, plan)
   report.semantic = 'unavailable'
   if not config.semantic then return end
   local ok, before = pcall(inspect, config.semantic, report, plan, 'baseline')

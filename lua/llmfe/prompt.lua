@@ -33,7 +33,8 @@ Example edit for a single editable target: {"edits":[{"target":"file_1","before"
 If reviewing a sound change, use edits=[], findings=[], questions=[], required_targets=[].
 Prefer one concise observable condition per requested behavior. Never enumerate irrelevant checks.]]
 
-local investigate = [[Choose queries OR edits per turn. Resolve necessary definitions, declarations, implementations,
+local investigate = [[Choose queries OR edits per turn. Propose edits directly when the supplied evidence suffices.
+For missing context, request focused lookups. Resolve necessary definitions, declarations, implementations,
 aliases, overloads, inherited members and affected callers before relying on a symbol. Follow dependencies
 in both directions until relevant contracts are covered. If evidence is missing, ask. Never invent APIs.
 Batch independent queries. Each has op,path,query,line,count,offset. Use "" or 0 for unused values.
@@ -111,7 +112,7 @@ function M.build(id, plan, context, history, revision, memory, exploration, phas
       mode = whole and 'file' or (t.linewise and 'lines' or 'characters'),
     }
   end
-  local fields, excerpts, paths = {}, {}, {}
+  local fields, excerpts = {}, {}
   local function add(key, value)
     if value ~= nil then fields[#fields + 1] = '"' .. key .. '":' .. wire(value) end
   end
@@ -127,18 +128,9 @@ function M.build(id, plan, context, history, revision, memory, exploration, phas
     if part.snapshot or not duplicate then
       excerpts[#excerpts + 1] = part
     end
-    included[part.path] = true
   end
   add('decisions', relevant(history))
   add('context', excerpts)
-  if exploration and exploration.paths then
-    for _, path in ipairs(exploration.paths) do
-      if not included[path] then paths[#paths + 1] = path end
-    end
-    if #paths > 0 then
-      add('project_paths', paths)
-    end
-  end
   if revision then
     add('previous', revision.previous)
     add('original_instruction', revision.original)

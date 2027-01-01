@@ -279,10 +279,12 @@ function Record:history(exclude, project, plan)
       record.selection, record.references = nil, nil
       record = vim.deepcopy(record)
       local refs = r.references
-      if refs then
+      -- Previous lookups belong to the local decision record. A new task
+      -- can reuse the choice without replaying its list of dependencies.
+      if refs and (not plan or record.context) then
         filtered[refs] = filtered[refs] or vim.deepcopy(vim.tbl_filter(permitted, refs))
-        record.references = filtered[refs]
-        if #record.references < #refs then record.context = nil end
+        if not plan then record.references = filtered[refs] end
+        if #filtered[refs] < #refs then record.context = nil end
       end
       records[#records + 1] = record
     end

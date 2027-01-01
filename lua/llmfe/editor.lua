@@ -152,7 +152,6 @@ function Editor:collect(origin, plan, revision)
   self.workspace.sequence = self.workspace.sequence + 1
   plan.request_id = self.workspace.sequence
   self.request_id = plan.request_id
-  plan.hints = plan.hints or self.session:references(plan.root, plan.exclude, plan.targets)
   local function progress(stage, refs, inspection)
     if self.serial ~= serial then return end
     self.inspection = inspection
