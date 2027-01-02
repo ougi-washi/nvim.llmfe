@@ -136,11 +136,7 @@ ws:scan(function(err, result)
 end)
 assert(vim.wait(5000, function() return changes or problem end, 5) and changes, problem)
 assert(#changes == 1 and changes[1].path == 'target.txt' and changes[1].after == 'new', vim.inspect(changes))
-local patch
-ws:review_patch(function(err, result)
-  problem, patch = err, result
-end)
-assert(vim.wait(5000, function() return patch or problem end, 5) and patch, problem)
+local patch = ws.patch_name
 local review = adapter(true)
 local checked = begin(review, 'Review ' .. patch, id)
 assert(
@@ -159,7 +155,7 @@ vim.ui.select = function(choices, options, cb)
   local prompt = options.prompt
   approvals[#approvals + 1] = prompt
   local edit_target = prompt == 'opencode · edit\ntarget.txt'
-  local read_patch = prompt:match('^reviewer · read\n/tmp/llmfe%-native%-%w+%.patch$')
+  local read_patch = prompt:match('^reviewer · read\n/tmp/llmfe%-native%-%w+/changes%.patch$')
   if read_patch then live = vim.fn.getline(1) == 'new' and vim.bo.modified end
   if (edit_target or read_patch) and choices[1] == 'Allow once' then
     cb(choices[1], 1)

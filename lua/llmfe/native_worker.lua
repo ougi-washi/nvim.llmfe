@@ -1,8 +1,6 @@
--- Runs only in the workspace's clean headless child. All project-wide
--- traversal, content checks and diff construction stay off the editor loop.
 local uv = vim.uv
 local scope = require('llmfe.scope')
-local sensitive = require('llmfe.project').sensitive_asset
+local collect = require('llmfe.native_delta')
 local stamp = require('llmfe.inventory').stamp
 local files = require('llmfe.native_files')
 local actions, state = {}, {}
@@ -104,57 +102,8 @@ local function sources(s, options)
   return names, explicit
 end
 
-local function git_baseline(path)
-  -- The host index, hooks, remotes and historical blobs may contain
-  -- excluded material. A private baseline supports normal git status/diff.
-  local function git(...)
-    local result = run({
-      '/usr/bin/git',
-      '-c',
-      'core.hooksPath=/dev/null',
-      '-c',
-      'core.autocrlf=false',
-      '-c',
-      'user.name=LLMFE',
-      '-c',
-      'user.email=llmfe@localhost',
-      ...,
-    }, path)
-    if result.code ~= 0 then error('private git baseline failed', 0) end
-  end
-  git('init', '-q', '--template=')
-  git('add', '-f', '--all')
-  git('commit', '-q', '--allow-empty', '-m', 'Workspace at request start')
-end
-
 local function record(info)
   return { key = stamp(info), mode = bit.band(info.mode, 511), ino = info.ino, size = info.size }
-end
-
-local function snapshot(s, name, overlay)
-  local path = s.root .. '/' .. name
-  local info = uv.fs_lstat(path)
-  if overlay == false or not files.permitted(s.root, path, s.exclude, not info and overlay ~= nil) then
-    return
-  end
-  local key = stamp(info)
-  local raw = overlay or files.at(s.root, name, false, function(file) return files.read(file, key) end)
-  if sensitive(raw) then return end
-  local mode = info and bit.band(info.mode, 511) or 420
-  local src, dest = s.base .. '/' .. name, s.path .. '/' .. name
-  files.create(src, raw, 384)
-  local dir = vim.fs.dirname(dest)
-  if not uv.fs_stat(dir) then vim.fn.mkdir(dir, 'p', 448) end
-  assert(uv.fs_copyfile(src, dest, { ficlone = true }))
-  assert(uv.fs_chmod(dest, mode))
-  s.original[name], s.stamps[name] = record(assert(uv.fs_lstat(dest))), key
-  -- A named target can deliberately be nested under an ignored folder.
-  local parent = vim.fs.dirname(name)
-  while parent and parent ~= '.' and not s.parents[parent] do
-    s.parents[parent] = true
-    parent = vim.fs.dirname(parent)
-  end
-  return #raw
 end
 
 local function progress(worker, action, detail)
@@ -168,76 +117,114 @@ local function progress(worker, action, detail)
   end
 end
 
-local function size(bytes)
-  if bytes < 1024 then return bytes .. ' B' end
-  if bytes < 1048576 then return ('%.1f KiB'):format(bytes / 1024) end
-  return ('%.1f MiB'):format(bytes / 1048576)
+local function manifest(s, options)
+  local names, explicit = sources(s, options)
+  local state_dir = vim.fn.stdpath('state') .. '/llmfe'
+  local state_real = uv.fs_realpath(state_dir)
+  local live_policy = next(s.policies) ~= nil
+  local function register(name)
+    local path = s.root .. '/' .. name
+    local raw = options.overlays[name]
+    if raw == false or scope.excluded(name, s.exclude) or scope.within(state_dir, path)
+        or (state_real and scope.within(state_real, path)) then return end
+    if live_policy and not explicit[name] and scope.ignored(s.root, name, s.rules, false, true, s.policies) then
+      return
+    end
+    local info = uv.fs_lstat(path)
+    if info and info.type ~= 'file' then return end
+    if not info and not raw then return end
+    local file
+    if raw then
+      if not files.permitted(s.root, path, s.exclude, not info) then return end
+      local overlay = s.dirty .. '/' .. name
+      files.create(overlay, raw, 384)
+      file = record(assert(uv.fs_lstat(overlay)))
+      file.overlay = true
+      file.mode = info and bit.band(info.mode, 511) or 420
+      s.overlay_bytes = s.overlay_bytes + #raw
+    else
+      file = record(info)
+    end
+    s.original[name], s.stamps[name] = file, raw and stamp(info) or file.key
+    local parent = name:match('^(.+)/')
+    while parent and not s.parents[parent] do
+      s.parents[parent] = true
+      parent = parent:match('^(.+)/')
+    end
+  end
+  for name in pairs(names) do register(name) end
+  return explicit
+end
+
+local function overlay(s, command)
+  local output, exited = '', nil
+  s.holder = vim.system(command, {
+    cwd = '/',
+    clear_env = true,
+    env = { PATH = '/usr/bin:/bin' },
+    stdin = true,
+    stdout = function(_, data)
+      if data then output = output .. data end
+    end,
+  }, function(result) exited = result end)
+  while not output:find('\n') and not exited do
+    vim.wait(1000, function() return output:find('\n') or exited end, 1)
+  end
+  if exited then error('Bubblewrap OverlayFS unavailable ' .. vim.trim(exited.stderr or ''), 0) end
+  local pid = tonumber(output)
+  if not pid then error('Bubblewrap OverlayFS mount failed', 0) end
+  s.path = '/proc/' .. pid .. '/root' .. s.private .. '/project'
+  local info = uv.fs_statfs(s.path)
+  if not info or info.type ~= 0x794c7630 then error('Bubblewrap OverlayFS mount unavailable', 0) end
+  return pid
+end
+
+local function cleanup(s)
+  if s.unwatch then pcall(s.unwatch) end
+  if s.holder and not s.holder:is_closing() then
+    s.holder:write(nil)
+    s.holder:wait()
+  end
+  if s.filter then s.filter.close() end
+  uv.fs_chmod(s.private .. '/work/work', 448)
+  local info = uv.fs_lstat(s.base)
+  if not info or info.dev == uv.fs_lstat(s.private).dev then vim.fn.delete(s.private, 'rf') end
 end
 
 function actions.open(options)
-  local s = state
-  -- The parent's on_exit handles cancellation and worker failures. A
-  -- disconnected embedded worker must also clean up if the editor dies.
-  local private = options.private
-  vim.api.nvim_create_autocmd('VimLeavePre', {
-    once = true,
-    callback = function()
-      if s.unwatch then s.unwatch() end
-      vim.fn.delete(private, 'rf')
-    end,
-  })
-  s.root, s.base, s.path = options.root, options.private .. '/base', options.private .. '/project'
-  s.exclude, s.patch, s.rules, s.written = options.exclude, options.private .. '/review.patch', {}, {}
+  local s, private = state, options.private
+  s.root, s.private = options.root, private
+  s.base, s.dirty, s.upper = private .. '/base', private .. '/dirty', private .. '/upper'
+  s.exclude, s.patch = options.exclude, private .. '/diff/changes.patch'
+  s.policies, s.rules, s.written = options.policies, {}, {}
   s.original, s.stamps, s.locked, s.cache, s.changes, s.serial = {}, {}, {}, {}, {}, 0
-  s.parents = {}
-  assert(uv.fs_mkdir(s.base, 448))
-  assert(uv.fs_mkdir(s.path, 448))
-  local worker = options.progress
-  progress(worker, 'scanning', 'workspace')
-  local names, explicit = sources(s, options)
-  local checked, copied, bytes = 0, 0, 0
-  local total, next_update
-  if worker then
-    total = vim.tbl_count(names)
-    progress(worker, 'copying', '0/' .. total .. ' files')
-    next_update = uv.hrtime() + 5e8
+  s.parents, s.overlay_bytes = {}, 0
+  vim.api.nvim_create_autocmd('VimLeavePre', { once = true, callback = function() cleanup(s) end })
+  for _, path in ipairs({ s.base, s.dirty, s.upper, private .. '/work', private .. '/diff' }) do
+    assert(uv.fs_mkdir(path, 448))
   end
-  s.policies = options.policies
-  local live_policy = next(s.policies) ~= nil
-  -- Apply modified ignore files before copying project data. The original
-  -- inventory still excludes files the disk policy has already hidden.
-  for name in pairs(names) do
-    if
-      not scope.excluded(name, s.exclude)
-      and (
-        explicit[name]
-        or not live_policy
-        or not scope.ignored(s.root, name, s.rules, false, true, s.policies)
-      )
-    then
-      local count = snapshot(s, name, options.overlays[name])
-      if count then copied, bytes = copied + 1, bytes + count end
-    end
-    checked = checked + 1
-    if worker and checked < total and uv.hrtime() >= next_update then
-      progress(worker, 'copying', ('%d/%d files · %s'):format(checked, total, size(bytes)))
-      next_update = uv.hrtime() + 5e8
+  files.write(s.patch, '', 384)
+  progress(options.progress, 'scanning', 'workspace')
+  local filter = require('llmfe.native_filter')
+  filter.prepare(s)
+  local explicit = manifest(s, options)
+  progress(options.progress, 'mounting', 'workspace')
+  s.filter = filter.mount(s)
+  for name in pairs(explicit) do
+    if not uv.fs_lstat(s.base .. '/' .. name) then
+      if s.locked[name] then error('unavailable reference ' .. name, 0) end
+      s.stamps[name] = nil
     end
   end
-  if worker then progress(worker, 'copied', ('%d files · %s'):format(copied, size(bytes))) end
-  for name in pairs(s.locked) do
-    if not s.original[name] then error('unavailable reference ' .. name, 0) end
-  end
-  if uv.fs_lstat(s.root .. '/.git') and vim.fn.executable('/usr/bin/git') == 1 then
-    progress(worker, 'indexing', 'private Git')
-    git_baseline(s.path)
-  end
-  return s.stamps
+  local keeper = overlay(s, options.command)
+  return {
+    keeper = keeper, path = s.path, stamps = s.stamps,
+    metrics = { read_bytes = s.filter.bytes(), copied_bytes = s.overlay_bytes, changed_files = 0 },
+  }
 end
 
-local function baseline(name)
-  local path = state.base .. '/' .. name
-  return files.read(path, stamp(uv.fs_lstat(path)))
+function actions.evidence(requests)
+  return require('llmfe.native.evidence').resolve(state, requests)
 end
 
 -- Match Neovim's logical lines without losing the bytes needed to
@@ -275,7 +262,7 @@ local function classify(name, dest, current)
     op.kind, op.fingerprint = 'rename', 'rename'
     return op
   end
-  local before, after = old and baseline(name) or '', current and current.raw or ''
+  local before, after = old and old.raw or '', current and current.raw or ''
   if not current then
     op.kind, op.fingerprint = 'delete', 'delete'
     op.binary = not scope.is_text(before)
@@ -304,107 +291,137 @@ local function allowed(name)
     )
 end
 
+local function refresh(final)
+  local s = state
+  local paths = s.take and s.take()
+  if s.rescan or final then paths = nil end
+  s.rescan = true
+  local changed = collect(s, allowed, paths, final)
+  s.rescan = nil
+  if changed then s.pending_delta = true end
+  return changed
+end
+
 function actions.watch(request)
   if state.unwatch then state.unwatch() end
-  state.unwatch, state.writing = nil, nil
+  state.unwatch, state.take = nil, nil
   if request.id then
-    state.unwatch, state.writing = require('llmfe.native_watch')(
-      state.path,
-      allowed,
-      function()
-        vim.rpcnotify(
-          1,
-          'nvim_exec_lua',
-          [[require('llmfe.native_workspace').changed(...)]],
-          { request.worker, request.id }
-        )
-      end
-    )
+    state.unwatch, state.take = require('llmfe.native_watch')(state.upper, allowed, function()
+      local ok, changed = pcall(refresh)
+      if ok and not changed then return end
+      vim.rpcnotify(
+        1,
+        'nvim_exec_lua',
+        [[require('llmfe.native_workspace').changed(...)]],
+        { request.worker, request.id }
+      )
+    end)
   end
   return true
 end
 
-local function collect(s)
-  local current, removed, additions = {}, {}, {}
-  files.visit(s.path, allowed, function(name, path, stat)
-    local original, cached = s.original[name], s.cache[name]
-    local key = stamp(stat)
-    if s.writing and s.writing(name, path, not original and not cached) then
-      -- A close in another file must not mirror an open writer's
-      -- truncation. The final scan runs after removing the watch.
-      current[name] = cached or original
-      if not current[name] then return end
-    elseif original and original.key == key then
-      current[name] = original
-    elseif cached and cached.key == key then
-      current[name] = cached
-    else
-      local file = record(stat)
-      file.raw = files.read(path, key)
-      if sensitive(file.raw) then error('excluded content ' .. name, 0) end
-      if not original and not s.written[name] and uv.fs_lstat(s.root .. '/' .. name) then
-        error('stale ' .. name, 0)
-      end
-      current[name] = file
-    end
-    if not original then additions[name] = true end
-  end)
-  for name, original in pairs(s.original) do
-    if s.locked[name] and current[name] ~= original then error('reference changed ' .. name, 0) end
-    if not current[name] then removed[name] = true end
+local function unique(paths, files_by_path)
+  local by_mode = {}
+  for name in pairs(paths) do
+    local file = files_by_path[name]
+    local index = by_mode[file.mode] or {}
+    index[file.raw] = index[file.raw] == nil and name or false
+    by_mode[file.mode] = index
   end
-  s.cache = current
-  return current, removed, additions
+  return by_mode
 end
 
--- A displayed rename must never smuggle in edits or permissions. A move
--- with any other change becomes a reviewed addition and confirmed removal.
-local function renames(s, current, removed, additions)
-  local by_inode, paired = {}, {}
+local function renames(s, removed, additions)
+  local paired = {}
   if not next(removed) or not next(additions) then return paired end
-  local function pair(source, dest)
-    local old, new = s.original[source], current[dest]
-    if old.mode == new.mode and old.size == new.size and baseline(source) == new.raw then
-      paired[source], removed[source], additions[dest] = dest, nil, nil
-    end
-  end
-  for name in pairs(removed) do
-    by_inode[s.original[name].ino] = name
-  end
-  for name in pairs(additions) do
-    local source = by_inode[current[name].ino]
-    if source then pair(source, name) end
-  end
-  if next(removed) and next(additions) then
-    local sources, destinations = {}, {}
-    local function index(map, name, file, raw)
-      if not file.digest then
-        file.digest = file.mode .. ':' .. vim.fn.sha256(vim.base64.encode(raw or baseline(name)))
+  local targets = unique(additions, s.cache)
+  for mode, sources in pairs(unique(removed, s.original)) do
+    local destinations = targets[mode]
+    if destinations then
+      for raw, source in pairs(sources) do
+        local dest = destinations[raw]
+        if source and dest then
+          paired[source], additions[dest] = dest, nil
+        end
       end
-      if map[file.digest] ~= nil then
-        map[file.digest] = false
-      else
-        map[file.digest] = name
-      end
-    end
-    for name in pairs(removed) do
-      index(sources, name, s.original[name])
-    end
-    for name in pairs(additions) do
-      index(destinations, name, current[name], current[name].raw)
-    end
-    for digest, source in pairs(sources) do
-      local dest = destinations[digest]
-      if source and dest then pair(source, dest) end
     end
   end
   return paired
 end
 
-function actions.scan()
+local function patch(entry)
+  local op = entry.op
+  local a, b = 'a/' .. op.path, 'b/' .. (op.to or op.path)
+  local parts = { 'diff --git ' .. a .. ' ' .. b .. '\n' }
+  if op.to then
+    parts[#parts + 1] = 'similarity index 100%\nrename from ' .. op.path .. '\nrename to ' .. op.to .. '\n'
+  elseif op.new then
+    parts[#parts + 1] = ('new file mode 100%03o\n'):format(op.mode)
+    a = '/dev/null'
+  elseif op.kind == 'delete' then
+    parts[#parts + 1] = ('deleted file mode 100%03o\n'):format(op.old_mode)
+    b = '/dev/null'
+  elseif op.mode ~= op.old_mode then
+    parts[#parts + 1] = ('old mode 100%03o\nnew mode 100%03o\n'):format(op.old_mode, op.mode)
+  end
+  if op.binary then
+    parts[#parts + 1] = 'Binary files ' .. a .. ' and ' .. b .. ' differ\n'
+  elseif op.kind == 'text' or op.kind == 'delete' then
+    local before = op.new and '' or state.original[op.path].raw
+    local after = entry.file and entry.file.raw or ''
+    local diff = vim.text.diff(before, after, { ctxlen = 3 })
+    if diff ~= '' then
+      parts[#parts + 1] = '--- ' .. a .. '\n+++ ' .. b .. '\n'
+      parts[#parts + 1] = diff
+    end
+  end
+  return table.concat(parts)
+end
+
+local function publish(s, entries, paths)
+  local chunks, size = {}, 0
+  for i, name in ipairs(paths) do
+    local entry = entries[name]
+    entry.patch = entry.patch or patch(entry)
+    chunks[i], size = entry.patch, size + #entry.patch
+  end
+  local fd, tmp = uv.fs_mkstemp(s.private .. '/patch-XXXXXX')
+  assert(fd, tmp)
+  local written = size == 0 or uv.fs_write(fd, chunks, 0) == size
+  uv.fs_close(fd)
+  if not written or not uv.fs_rename(tmp, s.patch) then
+    uv.fs_unlink(tmp)
+    error('workspace patch unavailable', 0)
+  end
+end
+
+local function result(s, add)
+  return {
+    add = add,
+    order = s.order or {},
+    metrics = {
+      read_bytes = s.filter.bytes(),
+      copied_bytes = s.overlay_bytes + (s.rollback_bytes or 0) + (s.upper_bytes or 0),
+      changed_files = s.changed_files or 0,
+    },
+  }
+end
+
+function actions.scan(request)
   local s = state
-  local current, removed, additions = collect(s)
-  local paired = renames(s, current, removed, additions)
+  refresh(request.final)
+  if not s.pending_delta then return result(s, {}) end
+  local current, removed, additions = s.cache, {}, {}
+  s.upper_bytes = 0
+  for name, file in pairs(current) do
+    if file then
+      s.upper_bytes = s.upper_bytes + file.size
+      if not s.original[name] then additions[name] = true end
+    else
+      removed[name] = true
+    end
+  end
+  local paired = renames(s, removed, additions)
   local next_changes, order, add = {}, {}, {}
   local function insert(op)
     s.serial = s.serial + 1
@@ -419,9 +436,9 @@ function actions.scan()
       return
     end
     local op = classify(name, dest, file)
-    next_changes[name] = { op = op, file = file, to = dest }
-    if op then insert(op) end
-    if op and (op.kind == 'text' or op.kind == 'binary') then
+    if not op then return end
+    next_changes[name] = { op = insert(op), file = file, to = dest }
+    if op.kind == 'text' or op.kind == 'binary' then
       -- A new file starts owner-writable, with no execute, group-write
       -- or world-write permission. Existing bytes retain their disk mode.
       local initial = op.old_mode or bit.bor(384, bit.band(op.mode, 36))
@@ -439,72 +456,33 @@ function actions.scan()
       })
     end
   end
-  for name, original in pairs(s.original) do
-    if paired[name] then
-      change(name, paired[name], current[paired[name]])
-    elseif current[name] ~= original then
-      change(name, nil, current[name])
+  for name, file in pairs(current) do
+    local dest = paired[name]
+    if dest then
+      change(name, dest, current[dest])
+    elseif s.original[name] or additions[name] then
+      change(name, nil, file or nil)
     end
   end
-  for name in pairs(additions) do
-    change(name, nil, current[name])
-  end
-  s.changes = next_changes
   local names = vim.tbl_keys(next_changes)
   table.sort(names)
   for _, name in ipairs(names) do
-    local op = next_changes[name].op
-    if op then order[#order + 1] = op.id end
+    order[#order + 1] = next_changes[name].op.id
     local mode = next_changes[name].mode
     if mode then order[#order + 1] = mode.id end
   end
-  return { add = add, order = order }
+  if #add > 0 or #names ~= s.changed_files then publish(s, next_changes, names) end
+  s.order, s.changed_files, s.changes, s.pending_delta = order, #names, next_changes, false
+  return result(s, add)
 end
 
 function actions.syntax()
   local changes = {}
   for _, entry in pairs(state.changes) do
-    if entry.op then changes[#changes + 1] = entry.op end
+    changes[#changes + 1] = entry.op
   end
   table.sort(changes, function(a, b) return a.path < b.path end)
   return require('llmfe.native.checks').syntax(changes)
-end
-
-function actions.review()
-  local s, parts = state, {}
-  local names = vim.tbl_keys(s.changes)
-  table.sort(names)
-  for _, name in ipairs(names) do
-    local entry = s.changes[name]
-    local op = entry.op
-    if op then
-      local a, b = 'a/' .. name, 'b/' .. (op.to or name)
-      parts[#parts + 1] = 'diff --git ' .. a .. ' ' .. b .. '\n'
-      if op.to then parts[#parts + 1] = 'rename from ' .. name .. '\nrename to ' .. op.to .. '\n' end
-      if op.mode ~= op.old_mode then
-        if op.old_mode then parts[#parts + 1] = ('old mode 100%03o\n'):format(op.old_mode) end
-        if op.mode then parts[#parts + 1] = ('new mode 100%03o\n'):format(op.mode) end
-      end
-      if op.binary then
-        parts[#parts + 1] = 'Binary files differ\n'
-      elseif op.kind ~= 'mode' and op.kind ~= 'rename' then
-        local before = op.new and '' or baseline(name)
-        local after = entry.file and entry.file.raw or ''
-        local diff = vim.text.diff(before, after, { ctxlen = 3 })
-        if diff ~= '' then
-          parts[#parts + 1] = '--- '
-            .. (op.new and '/dev/null' or a)
-            .. '\n+++ '
-            .. (op.kind == 'delete' and '/dev/null' or b)
-            .. '\n'
-            .. diff
-        end
-      end
-    end
-  end
-  uv.fs_unlink(s.patch)
-  files.write(s.patch, table.concat(parts), 384)
-  return true
 end
 
 function actions.written(saved)
@@ -518,12 +496,13 @@ function actions.apply(id)
     local op = entry.mode and entry.mode.id == id and entry.mode or entry.op
     if op and op.id == id and op.kind ~= 'text' then
       if entry.file then
-        files.at(s.path, op.to or name, false, function(path)
-          if stamp(uv.fs_lstat(path)) ~= entry.file.key then error('stale operation', 0) end
+        files.at(s.upper, op.to or name, false, function(path)
+          if stamp(uv.fs_lstat(path)) ~= entry.file.upper_key then error('stale operation', 0) end
         end)
       end
-      if (op.to or op.kind == 'delete') and uv.fs_lstat(s.path .. '/' .. name) then
-        error('stale operation', 0)
+      if op.to or op.kind == 'delete' then
+        local _, _, status = uv.fs_lstat(s.path .. '/' .. name)
+        if status ~= 'ENOENT' then error('stale operation', 0) end
       end
       local approved = vim.deepcopy(op)
       if entry.revision then

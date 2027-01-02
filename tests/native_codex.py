@@ -90,7 +90,7 @@ class Local(BaseHTTPRequestHandler):
         index = len(self.server.calls)
         last = payload["input"][-1]
         current = json.dumps(last) if last["type"] == "message" else ""
-        patch = re.search(r"/tmp/llmfe-native-\w+\.patch", current)
+        patch = re.search(r"/tmp/llmfe-native-\w+/changes\.patch", current)
         result = output(last)
 
         def tool(name, args):
@@ -114,7 +114,7 @@ class Local(BaseHTTPRequestHandler):
         elif result.splitlines()[-1:] == ["changed"]:
             self.server.peer_read = True
             body = responses_api(index, "Peer")
-        elif patch and "Bump live value" in current:
+        elif patch and "Read the actual diff at " in current and "Bump live value" in current:
             body = tool("exec_command", {"cmd": "cat " + patch[0]})
         elif "Bump live value" in current:
             body = tool("apply_patch", (

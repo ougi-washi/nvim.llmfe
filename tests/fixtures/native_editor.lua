@@ -15,8 +15,11 @@ local function stub(provider)
         local path, patch
         for i, value in ipairs(argv) do
           if value == '--bind' or value == '--ro-bind' then
-            if argv[i + 2] == T.root then path = argv[i + 1] end
-            if argv[i + 2]:match('%.patch$') then patch = argv[i + 1] end
+            if argv[i + 2] == T.root then
+              assert(argv[2] == '--target')
+              path = '/proc/' .. argv[3] .. '/root' .. argv[i + 1]
+            end
+            if argv[i + 2]:match('^/tmp/llmfe%-native%-%w+$') then patch = argv[i + 1] .. '/changes.patch' end
           end
         end
         assert(path and path ~= T.root)

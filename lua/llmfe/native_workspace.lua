@@ -1,5 +1,3 @@
--- The editor owns live buffers and approval. A clean, private headless
--- worker owns snapshots, incremental scans and the immutable originals.
 local api, uv = vim.api, vim.uv
 local scope = require('llmfe.scope')
 local stamp = require('llmfe.inventory').stamp
@@ -205,13 +203,14 @@ function Workspace:watch(callback)
   end
 end
 
-function Workspace:scan(done)
+function Workspace:scan(done, final)
   local cancelled = false
-  request(self, 'scan', {}, function(err, result)
+  request(self, 'scan', { final = final == true }, function(err, result)
     if err then
       if not cancelled then done(err) end
       return
     end
+    self.metrics = result.metrics
     -- Only deltas cross the RPC channel. Every caller sees a full,
     -- sorted change set against the exact snapshot this task started on.
     local changes, by_id = {}, {}
@@ -228,11 +227,10 @@ function Workspace:scan(done)
   return function() cancelled = true end
 end
 
-function Workspace:review_patch(done)
+function Workspace:evidence(refs, done)
   local cancelled = false
-  request(self, 'review', {}, function(err)
-    if not err then self.patch = self.private .. '/review.patch' end
-    if not cancelled then done(err, not err and self.patch_name or nil) end
+  request(self, 'evidence', refs, function(err, result)
+    if not cancelled then done(err, result) end
   end)
   return function() cancelled = true end
 end
@@ -318,13 +316,17 @@ function Workspace.open(options, done)
     if uv.os_uname().sysname ~= 'Linux' or vim.fn.executable('/usr/bin/bwrap') == 0 then
       return done('Bubblewrap required')
     end
+    if vim.fn.executable('/usr/bin/nsenter') == 0 then return done('Bubblewrap requires nsenter (util-linux)') end
     local private = uv.fs_mkdtemp('/tmp/llmfe-native-XXXXXX')
     if not private then return done('workspace directory unavailable') end
     self = setmetatable({
       root = root,
-      path = private .. '/project',
+      mount = private .. '/project',
+      base = private .. '/base',
+      upper = private .. '/upper',
+      diff = private .. '/diff',
       private = private,
-      patch_name = private .. '.patch',
+      patch_name = private .. '/changes.patch',
       provider = options.provider,
       update = options.progress,
       live = {},
@@ -342,6 +344,9 @@ function Workspace.open(options, done)
     if not advance(self, 'reading', 'buffers') then return end
     local ok, overlays, policies = pcall(capture, self, options.unnamed, options.targets or {})
     if not ok then return fail(overlays) end
+    local prepared, command, reason = pcall(isolate.overlay, self, options.executable)
+    if not prepared then return fail('Bubblewrap configuration failed') end
+    if not command then return fail(reason) end
     local started, worker = pcall(vim.fn.jobstart, {
       vim.v.progpath,
       '--headless',
@@ -355,11 +360,14 @@ function Workspace.open(options, done)
       rpc = true,
       cwd = '/',
       on_exit = function()
-        -- An interrupted startup or worker failure can preempt its own
-        -- VimLeavePre handler. Clean up after that last writer exits.
         if uv.fs_lstat(private) then
-          local ok = pcall(vim.system, { '/usr/bin/rm', '-rf', '--', private }, { cwd = '/' })
-          if not ok then pcall(vim.fn.delete, private, 'rf') end
+          vim.system({
+            '/usr/bin/sh', '-c',
+            [[if grep -Fq " $1/base " /proc/self/mountinfo; then fusermount3 -uz "$1/base" || exit 1; fi
+              chmod 700 "$1/work/work" 2>/dev/null
+              exec rm --one-file-system -rf -- "$1"]],
+            'cleanup', private,
+          }, { cwd = '/', clear_env = true, env = { PATH = '/usr/bin:/bin' } })
         end
         if not self.closed and self.probe then return fail('workspace worker exited') end
         shutdown(self, 'workspace worker exited')
@@ -378,6 +386,7 @@ function Workspace.open(options, done)
     request(self, 'open', {
       root = root,
       private = private,
+      command = command,
       progress = self.update and worker or nil,
       overlays = overlays,
       policies = policies,
@@ -385,9 +394,10 @@ function Workspace.open(options, done)
       unnamed = options.unnamed and options.unnamed.path,
       exclude = self.exclude,
       readonly = self.readonly_paths,
-    }, function(err, stamps)
+    }, function(err, result)
       if err then return fail(err) end
-      self.stamps = stamps
+      self.stamps, self.metrics = result.stamps, result.metrics
+      self.keeper, self.path = result.keeper, result.path
       if not advance(self, 'checking', 'Bubblewrap') then return end
       self.update = nil
       local wrapped, cmd, reason = pcall(self.wrap, self, { '/usr/bin/true' })

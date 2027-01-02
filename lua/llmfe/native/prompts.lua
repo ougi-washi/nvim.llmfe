@@ -35,11 +35,12 @@ function M.task(run)
   return table.concat(parts, '\n')
 end
 
-function M.edit(task)
+function M.edit(task, patch)
   return task
     .. '\nUse the current files. Fix the root cause across files as needed. '
     .. 'Delegate independent investigation or tests when useful and coordinate writes. '
-    .. 'Check the change. Briefly cite evidence.'
+    .. 'Check the change. Briefly cite evidence. No Git metadata. Live diff at '
+    .. patch
 end
 
 -- Notes are optional public text. A missing note cannot invalidate a patch.

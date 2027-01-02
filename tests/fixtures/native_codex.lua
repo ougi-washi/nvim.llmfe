@@ -99,12 +99,7 @@ local cancel = second:run(
 )
 assert(vim.wait(10000, function() return vim.uv.fs_stat(ws.path .. '/started.txt') end))
 
-local patch
-ws:review_patch(function(err, path)
-  failed, patch = err, path
-end)
-assert(vim.wait(10000, function() return failed or patch end))
-assert(patch, failed)
+local patch = ws.patch_name
 local reviewer = adapter(true)
 local review_id, review = run(reviewer, 'Test review ' .. patch)
 assert(review_id and review_id ~= id)

@@ -12,18 +12,32 @@ local function location(value, plan)
   if line and line > 0 and not scope.excluded(path, plan.exclude) then return path, line end
 end
 
-local function reference(run, value, cache)
-  local path, line = location(value, run.edit.plan)
-  if not path then return end
-  if not cache[path] then
-    local file = vim.fs.joinpath(run.ws.path, path)
-    if not scope.allowed(run.ws.path, file, run.edit.plan.exclude) then return end
-    local text = scope.read(file)
-    if not text or project.sensitive(text) then return end
-    cache[path] = vim.split(text, '\n', { plain = true })
+function M.resolve(view, requests)
+  local files = require('llmfe.native_files')
+  local stamp = require('llmfe.inventory').stamp
+  local cache, lines, stale = {}, {}, false
+  local function read(file)
+    local info = vim.uv.fs_lstat(file)
+    if not info or info.type ~= 'file' or info.nlink ~= 1 then return end
+    local raw = files.read(file, stamp(info))
+    if not scope.is_text(raw) or project.sensitive(raw) then return end
+    raw = raw:gsub('^\239\187\191', ''):gsub('\r\n', '\n'):gsub('\n$', '')
+    return vim.split(raw, '\n', { plain = true })
   end
-  if not cache[path][line] then return end
-  return { path = path, line = line, last = line, relation = 'review', text = cache[path][line] }
+  for i, ref in ipairs(requests) do
+    local path = ref.path
+    if not cache[path] then
+      cache[path] = {}
+      if not scope.excluded(path, view.exclude) then
+        local ok, rows = pcall(files.at, view.path, path, false, read)
+        if ok and rows then cache[path] = rows end
+        local key = view.written[path] or view.stamps[path]
+        if key and stamp(vim.uv.fs_lstat(view.root .. '/' .. path)) ~= key then stale = true end
+      end
+    end
+    lines[i] = cache[path][ref.line] or false
+  end
+  return { lines = lines, stale = stale, read_bytes = view.filter.bytes() }
 end
 
 local function find(run, name, line)
@@ -39,7 +53,7 @@ local function find(run, name, line)
 end
 
 function M.read(run, text)
-  local defects, pass, cache = {}, false, {}
+  local defects, pass, pending = {}, false, {}
   local r = run.report
   if type(text) ~= 'string' or not scope.is_text(text) or project.sensitive(text) then
     return defects, false
@@ -52,9 +66,9 @@ function M.read(run, text)
       local h = name and find(run, name, line)
       if h then
         local ev = h.evidence[#h.variants]
-        local ref = reference(run, proof, cache)
-        ev.note, ev.refs, ev.line = note, ref and { ref } or {}, line
-        if ref then run.refs[#run.refs + 1] = ref end
+        local path, row = location(proof, run.edit.plan)
+        ev.note, ev.refs, ev.line = note, {}, line
+        pending[ev] = path and { path = path, line = row, last = row, relation = 'review' } or nil
         ev.revision = run.fingerprint
       end
     end
@@ -76,7 +90,29 @@ function M.read(run, text)
     if row == 'PASS' then pass = true end
     if row == 'BLOCKED' then return defects, false end
   end
-  return defects, pass or #defects > 0
+  return defects, pass or #defects > 0, pending
+end
+
+function M.attach(run, pending, done)
+  local owners, refs = {}, {}
+  for ev, ref in pairs(pending or {}) do
+    owners[#owners + 1], refs[#refs + 1] = ev, ref
+  end
+  return run.ws:evidence(refs, function(err, result)
+    if run.cancelled then return end
+    if result then
+      if result.stale and run.batch then run.batch.changed = true end
+      run.report.metrics.read_bytes = result.read_bytes
+      for i, line in ipairs(result.lines) do
+        if line then
+          local ref = refs[i]
+          ref.text = line
+          owners[i].refs, run.refs[#run.refs + 1] = { ref }, ref
+        end
+      end
+    end
+    done(err)
+  end)
 end
 
 -- A verified hint requires explicit check coverage of this hunk, a known

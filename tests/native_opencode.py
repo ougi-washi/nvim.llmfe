@@ -18,7 +18,7 @@ def answer(messages):
     users = [m["content"] for m in messages if m["role"] == "user"]
     tools = [m["content"] for m in messages if m["role"] == "tool"]
     if users[-1].startswith("Update target value"):
-        patch = re.search(r"(/tmp/llmfe-native-\w+\.patch)", users[-1])
+        patch = re.search(r"Read the actual diff at (/tmp/llmfe-native-\w+/changes\.patch)", users[-1])
         if patch:
             if not tools:
                 return "Checking patch", ("read", {"path": patch[1]})
@@ -139,7 +139,7 @@ def test():
             "model": "fixture/stub",
             "permissions": [
                 {"action": "edit", "resource": "*", "effect": "ask"},
-                {"action": "read", "resource": "/tmp/*.patch", "effect": "ask"},
+                {"action": "read", "resource": "/tmp/llmfe-native-*/changes.patch", "effect": "ask"},
             ],
         }))
         cmd = [

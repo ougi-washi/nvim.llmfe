@@ -4,7 +4,7 @@ Use Codex, OpenCode, Pi, Claude, Gemini or a local model in Neovim. Review chang
 
 ## Install
 
-Requires Neovim 0.12+ and a [configured provider](doc/configuration.md). Native Codex and OpenCode 2.x need Linux user namespaces and `/usr/bin/bwrap`.
+Requires Neovim 0.12+ and a [configured provider](doc/configuration.md). Native Codex and OpenCode 2.x need Linux user namespaces, `/usr/bin/bwrap`, `/usr/bin/nsenter`, FUSE 3 (`/dev/fuse`, `/usr/bin/fusermount3`) and a C compiler with libfuse3 headers to build the bundled helper on first use.
 
 ```lua
 -- lazy.nvim
@@ -23,7 +23,7 @@ Requires Neovim 0.12+ and a [configured provider](doc/configuration.md). Native 
 2. Open a file or select code. Press **`<leader>a`**. Check the model above the prompt, type a request and press Enter.
 3. Press **`<leader>a`** again for live progress or an error. In the diff, press **Enter** to keep or **Backspace** to undo.
 
-**Review before `:w`.** Native edits appear immediately. Saving writes the whole buffer, including pending edits.
+**Review before `:w`.** Native edits appear immediately in a private copy-on-write workspace at the original project path. Your checkout stays untouched until you save or confirm a Disk operation, and `.git` stays private. Saving writes the whole buffer, including pending edits.
 
 ## Controls
 
@@ -63,7 +63,7 @@ Type `:llmfe`, a space and Tab to see the subcommands. In Lua, use `vim.cmd('Llm
 | `:llmfe changes` | Revisit edits and reverse decisions |
 | `:llmfe history` | Search project requests and replies |
 | `:llmfe context` | Inspect referenced files and ranges |
-| `:llmfe report` | Inspect checks and review findings |
+| `:llmfe report` | Inspect checks, review findings and workspace metrics |
 | `:llmfe!` / `:llmfe! all` | Cancel one request / all requests |
 | `:llmfe rollback` | Undo the latest edit group across buffers |
 | `:llmfe forget` | Stop this project's requests and clear its local history and rollback data |

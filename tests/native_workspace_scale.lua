@@ -35,8 +35,9 @@ if err and err:find('Bubblewrap') then
 end
 assert(ws, err)
 assert(events[1] == 'reading buffers' and stages.scanning == 'workspace', vim.inspect(events))
-assert(stages.copying and stages.copied == '1052 files · 34.0 MiB', vim.inspect(events))
+assert(stages.mounting == 'workspace' and not stages.copying and not stages.copied, vim.inspect(events))
 assert(events[#events] == 'checking Bubblewrap', vim.inspect(events))
+assert(ws.metrics.copied_bytes == 0 and ws.metrics.changed_files == 0, vim.inspect(ws.metrics))
 local finished = #events
 local argv = assert(ws:wrap({
   '/bin/sh',
@@ -58,6 +59,9 @@ end)
 assert(vim.wait(20000, function() return err or changes end, 5), 'native scan stalled')
 assert(not err, err)
 assert(not cancelled and #changes == 1051)
+assert(ws.metrics.changed_files == 1051, vim.inspect(ws.metrics))
+assert(ws.metrics.read_bytes >= 2 * #large, vim.inspect(ws.metrics))
+assert(ws.metrics.copied_bytes >= #large and not uv.fs_lstat(ws.upper .. '/reference'))
 for _, entry in ipairs(changes) do
   assert(entry.kind == 'text')
   if entry.path == 'source' then
@@ -70,4 +74,4 @@ assert(uv.fs_stat(root .. '/source').size == #large + 1)
 assert(finished == #events)
 ws:close()
 assert(vim.wait(5000, function() return not uv.fs_stat(ws.private) end, 5))
-print('ok - 17 MiB edit and read-only reference · 1,051 staged files · cancelled scan preserves deltas')
+print('ok - 17 MiB edit and read-only reference · 1,051 changed files · cancelled scan preserves deltas')

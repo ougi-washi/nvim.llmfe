@@ -49,7 +49,7 @@ function Run:detach(cancelled)
     'stop_turn',
     'stop_watch',
     'stop_scan',
-    'stop_patch',
+    'stop_evidence',
     'stop_syntax',
     'stop_verify',
   }) do
@@ -244,28 +244,25 @@ function Run:review(changes)
     if self.cancelled then return end
     if self.reviewer then self.reviewer:close() end
     self.reviewer = nil
-    local ok, defects, complete = pcall(evidence.read, self, text)
-    review_defects = ok and complete and defects or {}
-    if err or not ok or not complete then
-      review_error = err
-      r.reviews.independent = 'incomplete'
-      report.gap(r, 'independent review')
-      if not err then self:log('! ', 'incomplete review') end
-    else
-      r.reviews.independent = 'reviewed'
-    end
-    if not local_defects then self:show('llmfe', 'checking', 'local') end
-    reconcile()
+    local ok, defects, complete, pending = pcall(evidence.read, self, text)
+    self.stop_evidence = evidence.attach(self, pending, function(problem)
+      self.stop_evidence = nil
+      review_defects = ok and complete and defects or {}
+      if err or problem or not ok or not complete then
+        review_error = err or problem
+        r.reviews.independent = 'incomplete'
+        report.gap(r, 'independent review')
+        if not review_error then self:log('! ', 'incomplete review') end
+      else
+        r.reviews.independent = 'reviewed'
+      end
+      if not local_defects then self:show('llmfe', 'checking', 'local') end
+      reconcile()
+    end)
   end
-  self:show('llmfe', 'building', 'review diff')
-  self.stop_patch = self.ws:review_patch(function(err, path)
-    if self.cancelled then return end
-    self.stop_patch = nil
-    if err then return reviewed(err) end
-    self.reviewer = self:adapter(true)
-    self:show('reviewer', 'checking', self.location.path)
-    self:turn(prompts.review(self.task, path), true, reviewed)
-  end)
+  self.reviewer = self:adapter(true)
+  self:show('reviewer', 'checking', self.location.path)
+  self:turn(prompts.review(self.task, self.ws.patch_name), true, reviewed)
   checks.start(self, changes, function(defects)
     local_defects = defects
     reconcile()
@@ -337,6 +334,7 @@ function Run:scan(final)
   self.stop_scan = self.ws:scan(function(err, changes)
     if self.cancelled then return end
     self.scanning, self.stop_scan = nil, nil
+    self.report.metrics = vim.tbl_extend('force', self.report.metrics, self.ws.metrics)
     if not err then
       local ok, reason = pcall(self.mirrored, self, changes)
       if not ok then err = tostring(reason) end
@@ -352,7 +350,7 @@ function Run:scan(final)
       return self:log('! ', err)
     end
     if final then self:review(changes) end
-  end)
+  end, final)
 end
 
 function Run:edit_turn(prompt)
@@ -369,24 +367,22 @@ end
 function Run:open(names)
   local plan = self.edit.plan
   self.report.stage = 'starting'
-  -- Check before copying the project, then keep the same installation
-  -- for the whole request even if a package manager updates its symlink.
   local files, problem = isolate.runtime(self.provider, self.provider)
   if not files then return self:finish(problem) end
   self.executable = files[1]
-  self.activity:native('llmfe', { action = 'starting', detail = 'workspace', progress = 'copy' })
+  self.activity:native('llmfe', { action = 'starting', detail = 'workspace', progress = 'setup' })
   self.stop_open = require('llmfe.native_workspace').open({
     root = plan.root,
     exclude = plan.exclude,
     readonly_paths = self.references,
     provider = self.provider,
+    executable = self.executable,
     targets = names,
     unnamed = self.unnamed,
     progress = function(action, detail)
       if self.cancelled or self.ws then return end
       self.report.stage = action
-      local progress = action == 'indexing' or action == 'checking'
-      self.activity:native('llmfe', { action = action, detail = detail, progress = progress and 'setup' or 'copy' })
+      self.activity:native('llmfe', { action = action, detail = detail, progress = 'setup' })
     end,
   }, function(err, ws)
     if self.cancelled then return end
@@ -397,9 +393,10 @@ function Run:open(names)
       if name ~= self.create and not ws.stamps[name] then return self:finish('excluded') end
     end
     self.agent = self:adapter(false)
+    self.report.metrics = vim.tbl_extend('force', self.report.metrics, ws.metrics)
     self.report.metrics.preparation_ms = report.now() - self.started
     self.report.stage = 'editing'
-    self:edit_turn(prompts.edit(self.task))
+    self:edit_turn(prompts.edit(self.task, ws.patch_name))
   end)
 end
 

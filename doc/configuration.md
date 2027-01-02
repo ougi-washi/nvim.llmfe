@@ -64,10 +64,15 @@ Use `@path` to specify targets or `+ path` for a new file. See `:help llmfe-scop
 - `exclude` replaces `{ "**/vendor/**", "**/generated/**", "**/.env*" }`. Add `!pattern` in a prompt for one request.
 - Explicit paths can include ignored files. Exclusions, symlinks and credential checks still apply. Add sensitive paths to `exclude`. Embedded secret detection is best effort.
 
-Native mode needs Linux user namespaces and `/usr/bin/bwrap`. Each request
-gets a private copy at the original project path, including uncommitted files
-and unsaved buffers. Git projects get a private baseline when Git is installed.
-The real index, history, hooks and remotes stay outside the copy.
+Native mode needs Linux user namespaces, `/usr/bin/bwrap`, util-linux
+`/usr/bin/nsenter` and FUSE 3 (`/dev/fuse`, `/usr/bin/fusermount3`). The first
+request compiles the bundled helper with `/usr/bin/cc` and caches it under
+`stdpath("cache")/llmfe`; libfuse3 headers are required once. Each request gets
+an independent copy-on-write workspace at the original project path,
+including uncommitted files and unsaved buffers. A filtered read-only FUSE
+view reads untouched files on demand, while modified files live in private
+OverlayFS storage. The real `.git` directory, index, history, hooks and remotes
+stay outside the workspace, and no Git repository or commits are created.
 
 **Check permissions before approving tools.** Network and MCP actions can
 affect external systems. Rollback restores buffer text only. Review renames,
@@ -75,9 +80,11 @@ deletions, permission changes and binaries separately under **Disk**.
 
 ## Review and checks
 
-Native tasks get a fresh read-only reviewer alongside local checks. Confirmed
-defects go back to the agent. A failed request with no edits skips review.
-Use `:llmfe report` for findings and gaps. Press → in the diff for evidence.
+Native tasks get a fresh read-only reviewer alongside local checks. The
+reviewer reads a read-only mount of the shared workspace and its live
+Git-format diff. Confirmed defects go back to the agent. A failed request with
+no edits skips review. Use `:llmfe report` for findings and gaps. Press → in
+the diff for evidence.
 
 | Option | Usage |
 |---|---|
@@ -99,7 +106,7 @@ and detaches the session. Provider retention settings apply separately.
 
 ## Troubleshooting
 
-Use `<leader>a` during a request to see the current step, elapsed time and activity. Use `:llmfe report` for the exact route, timings and checks.
+Use `<leader>a` during a request to see the current step, elapsed time and activity. Use `:llmfe report` for the exact route, timings, workspace preparation, bytes read, privately copied bytes, changed files and checks.
 
 The picker reads model metadata without sending your prompt. Access, quota or connection errors can still arise when you submit a task. Claude Code may run its own one-token availability check for custom models at submission.
 
@@ -108,7 +115,7 @@ The picker reads model metadata without sending your prompt. Access, quota or co
 | No shortcut | Check `:verbose nmap <leader>a` and `:verbose xmap <leader>a`. Use `:llmfe` or set a different `key`. |
 | Codex warns about `multi_agent` | Remove `multi_agent` from `[features]` in `~/.codex/config.toml`. Use `enabled = true` under `[agents]` to keep subagents enabled. |
 | Codex execution host or server unavailable | Check `:echo exepath('codex')`. Standalone installs need matching `codex-code-mode-host` and `codex-exec-server` next to the resolved executable. |
-| Bubblewrap or workspace error | Check Linux user namespaces and `/usr/bin/bwrap`. Choose a project directory below home or in a separate workspace. Avoid system paths, home itself and `/tmp` itself. |
+| Bubblewrap, FUSE or workspace error | Check Linux user namespaces, `/usr/bin/bwrap`, `/usr/bin/nsenter`, FUSE 3 access to `/dev/fuse`, `/usr/bin/fusermount3`, and a C compiler with libfuse3 headers. Choose a project directory below home or in a separate workspace. Avoid system paths, home itself and `/tmp` itself. |
 | Sign-in, account change or unavailable model | Check the provider CLI, reopen `:llmfe model` and confirm the route. |
 | Connection failed or interrupted | Check the provider service or local URL. Enter retries a failed lookup. Esc cancels it. |
 | Failed request, stale text or conflict | See `:help llmfe-retry` for recovery and rollback. |

@@ -128,10 +128,14 @@ if err and err:find('Bubblewrap') then
   return
 end
 assert(ws, err)
-assert(vim.tbl_contains(events, 'indexing private Git'), vim.inspect(events))
+assert(vim.tbl_contains(events, 'mounting workspace'), vim.inspect(events))
+local listing = shell(ws, 'ls -A')
 for index in ipairs(denied_assets) do
-  assert(not ws.stamps['asset-' .. index], 'copied credential in binary asset ' .. index)
+  local name = 'asset-' .. index
+  assert(not listing:find(name, 1, true), 'listed credential in binary asset ' .. index)
+  assert(not uv.fs_lstat(ws.path .. '/' .. name), 'exposed credential in binary asset ' .. index)
 end
+assert(not listing:find('credentials-inline', 1, true))
 opts.progress = nil
 local other = assert(await(open))
 assert(ws.path ~= other.path and ws.root == root)
@@ -164,14 +168,14 @@ for f in .env.prod private.key vendor/a ignored credentials-inline credentials-i
          newly-hidden unsaved-ignored not-on-disk; do
   test ! -e "$f" || exit 1
 done
-test -z "$(git status --porcelain)"
+test ! -e .git
+if git rev-parse --git-dir 2>/dev/null; then exit 1; fi
 test "$(cat "$CODEX_HOME/config.toml")" = '# settings'
 if (echo bad > "$CODEX_HOME/config.toml") 2>/dev/null; then exit 1; fi
 echo session > "$CODEX_HOME/session"
 echo ephemeral > "$HOME/scratch"
 if (echo bad > ref) 2>/dev/null; then exit 1; fi
 if mv ref stolen 2>/dev/null; then exit 1; fi
-echo private > .git/HEAD
 echo 'return 42' > a.lua
 chmod 755 a.lua
 echo changed > dirty
@@ -210,12 +214,13 @@ assert(dos.before == 'old\nline' and dos.after == 'new\nline')
 assert(vim.deep_equal(first, call(ws, 'scan')))
 local syntax = call(ws, 'syntax')
 assert(syntax.by_path['a.lua'].ft == 'lua', vim.inspect(syntax))
-local patch = call(ws, 'review_patch')
-assert(shell(ws, 'test ! -e ' .. patch) == '')
-local diff = shell(ws, 'if (echo bad > a.lua) 2>/dev/null; then exit 1; fi\ncat ' .. patch, true)
+local patch = ws.patch_name
+local read_patch = 'if (echo bad > ' .. patch .. ') 2>/dev/null; then exit 1; fi\ncat ' .. patch
+local diff = shell(ws, 'if (echo bad > a.lua) 2>/dev/null; then exit 1; fi\n' .. read_patch, true)
+assert(shell(ws, read_patch) == diff)
 assert(diff:find('+return 42', 1, true) and diff:find('rename to renamed', 1, true), diff)
 assert(not diff:find('untitled', 1, true))
-print('ok - isolated native projects · live buffers · references · syntax · private reviewer patch')
+print('ok - isolated native projects · live buffers · references · syntax · shared read-only patch')
 
 call(ws, 'apply', ops['mode/a.lua'])
 assert(bit.band(uv.fs_stat(root .. '/a.lua').mode, 511) == 493 and get(root .. '/a.lua') == 'return 0\n')

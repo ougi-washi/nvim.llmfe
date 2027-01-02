@@ -37,6 +37,7 @@ local function pinned(path, callback)
   if not ok then error(result, 0) end
   return result
 end
+M.pinned = pinned
 
 function M.at(root, name, create, callback)
   local function enter(parent, rest)
@@ -47,7 +48,8 @@ function M.at(root, name, create, callback)
     return pinned(next_dir, function(dir) return enter(dir, tail) end)
   end
   return pinned(root, function(dir)
-    if uv.fs_realpath(dir) ~= root then error('workspace root changed', 0) end
+    local expected = root:match('^/proc/%d+/root(/tmp/llmfe%-native%-%w+/project)$') or root
+    if uv.fs_readlink(dir) ~= expected then error('workspace root changed', 0) end
     return enter(dir, name)
   end)
 end

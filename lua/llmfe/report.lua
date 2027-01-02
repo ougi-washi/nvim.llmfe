@@ -143,6 +143,10 @@ function M.lines(r)
   local self_review = m.preparation_ms and '' or '  ·  self ' .. r.reviews.self
   rows[4] = ('syntax %s  ·  semantic %s%s  ·  independent %s'):format(
     latest.syntax or 'skipped', latest.semantic or 'skipped', self_review, r.reviews.independent)
+  if m.read_bytes then
+    table.insert(rows, 3, ('read %d B  ·  private %d B  ·  %d changed'):format(
+      m.read_bytes, m.copied_bytes, m.changed_files))
+  end
   if r.activity then table.insert(rows, 2, r.activity) end
   if r.model then table.insert(rows, 2, r.model) end
   for _, check in ipairs(v.checks or {}) do

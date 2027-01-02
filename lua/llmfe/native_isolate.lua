@@ -97,18 +97,12 @@ function M.runtime(provider, entry)
   return files
 end
 
-function M.command(ws, argv, readonly)
+local function mounts(ws, files)
   local home, root = vim.env.HOME, ws.root
-  if not M.valid_root(root) then return nil, 'workspace root' end
-  local files, err = M.runtime(ws.provider, argv[1])
-  if not files then return nil, err end
   local cmd = {
     '/usr/bin/bwrap',
-    '--unshare-all',
-    '--share-net',
     '--unshare-user',
     '--die-with-parent',
-    '--new-session',
     '--cap-drop',
     'ALL',
     '--proc',
@@ -122,14 +116,13 @@ function M.command(ws, argv, readonly)
     '--dir',
     '/run',
   }
-  environment(cmd, ws.provider)
   local function mount(path, writable, parent)
     local real = uv.fs_realpath(path)
     if not real then return not writable end
     if parent and not within(real, parent) then return false end
     if overlaps(real, root) or overlaps(path, root) or overlaps(real, ws.private) then return false end
     if writable and (within(home, real) or (uv.fs_stat(real) or {}).type ~= 'directory') then return false end
-    vim.list_extend(cmd, { writable and '--bind' or '--ro-bind', real, path })
+    vim.list_extend(cmd, { writable and '--bind' or '--ro-bind', ws.keeper and path or real, path })
     return true
   end
   for _, path in ipairs(system) do
@@ -181,13 +174,52 @@ function M.command(ws, argv, readonly)
       if not mount(path, false, vim.fs.dirname(path)) then return nil, 'executable' end
     end
   end
-  vim.list_extend(cmd, { readonly and '--ro-bind' or '--bind', ws.path, root })
-  if readonly then
-    if ws.patch then vim.list_extend(cmd, { '--ro-bind', ws.patch, ws.patch_name }) end
-  else
+
+  return cmd
+end
+
+function M.overlay(ws, executable)
+  local files, err = M.runtime(ws.provider, executable or ws.provider or '/usr/bin/true')
+  if not files and not executable then files = {} end
+  if not files then return nil, err end
+  local cmd, reason = mounts(ws, files)
+  if not cmd then return nil, reason end
+  return vim.list_extend(cmd, {
+    '--ro-bind', ws.diff, ws.diff,
+    '--overlay-src', ws.base,
+    '--overlay', ws.upper, ws.private .. '/work', ws.mount,
+    '--chdir', '/',
+    '--remount-ro', '/',
+    '--', '/usr/bin/sh', '-c', 'echo $$; read -r _',
+  })
+end
+
+function M.command(ws, argv, readonly)
+  local root = ws.root
+  if not M.valid_root(root) then return nil, 'workspace root' end
+  local files, err = M.runtime(ws.provider, argv[1])
+  if not files then return nil, err end
+  local cmd, reason = mounts(ws, files)
+  if not cmd then return nil, reason end
+  vim.list_extend(cmd, { '--unshare-all', '--share-net', '--new-session' })
+  environment(cmd, ws.provider)
+  local view = ws.path
+  if ws.keeper then
+    if not uv.fs_stat(ws.path) then return nil, 'workspace mount unavailable' end
+    cmd = vim.list_extend({
+      '/usr/bin/nsenter', '--target', tostring(ws.keeper),
+      '--user', '--mount', '--preserve-credentials', '--root', '--wdns=/', '--',
+    }, cmd)
+    view = ws.mount
+    vim.list_extend(cmd, { '--ro-bind', ws.diff, ws.private })
+  end
+  vim.list_extend(cmd, { readonly and '--ro-bind' or '--bind', view, root })
+  if not readonly then
     for _, name in ipairs(ws.readonly_paths) do
-      local path = ws.path .. '/' .. name
-      if uv.fs_realpath(path) ~= path then return nil, 'reference missing' end
+      local path = view .. '/' .. name
+      if not pcall(require('llmfe.native_files').at, ws.path, name, false, function(file)
+        assert(uv.fs_lstat(file).type == 'file')
+      end) then return nil, 'reference missing' end
       vim.list_extend(cmd, { '--ro-bind', path, root .. '/' .. name })
     end
   end

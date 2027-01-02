@@ -1,5 +1,3 @@
--- The worker must release its private copy when the editor goes away,
--- even if it never gets a chance to run the ordinary cancellation path.
 local uv = vim.uv
 if uv.os_uname().sysname ~= 'Linux' then return end
 local root, script, report = vim.fn.tempname(), vim.fn.tempname(), vim.fn.tempname()
@@ -18,16 +16,26 @@ end
 assert(ws, err)
 ws:watch(function() end)
 assert(vim.uv.fs_symlink(arg[1], ws.path .. '/alias'))
-vim.fn.writefile({ ws.private, tostring(vim.fn.jobpid(ws.worker)) }, arg[2])
+local worker = vim.fn.jobpid(ws.worker)
+vim.fn.writefile({ ws.private, tostring(worker) }, arg[2])
 if arg[3] == 'disconnect' then
   vim.uv.kill(vim.fn.getpid(), 9)
+elseif arg[3] == 'worker-exit' then
+  assert(vim.uv.kill(worker, 9))
+  assert(vim.wait(5000, function() return ws.closed end, 5))
 elseif arg[3] == 'cancel' then
   cancel()
 end
 vim.cmd('qa!')
 ]]
 assert(vim.fn.writefile(vim.split(fixture, '\n'), script) == 0)
-for _, mode in ipairs({ 'quit', 'cancel', 'disconnect' }) do
+local function unmounted(path)
+  for _, line in ipairs(vim.fn.readfile('/proc/self/mountinfo')) do
+    if line:find(path, 1, true) then return false end
+  end
+  return true
+end
+for _, mode in ipairs({ 'quit', 'cancel', 'disconnect', 'worker-exit' }) do
   local process = vim
     .system({
       vim.v.progpath,
@@ -56,11 +64,13 @@ for _, mode in ipairs({ 'quit', 'cancel', 'disconnect' }) do
     pid
       and vim.wait(
         5000,
-        function() return not uv.fs_lstat(path) and not uv.fs_lstat('/proc/' .. pid .. '/exe') end,
+        function()
+          return not uv.fs_lstat(path) and not uv.fs_lstat('/proc/' .. pid .. '/exe') and unmounted(path)
+        end,
         5
       ),
-    mode .. ' left a private copy or live worker'
+    mode .. ' left a private mount, directory or live worker'
   )
   assert(vim.fn.readfile(root .. '/source')[1] == 'source', 'cleanup followed a link')
 end
-print('ok - quit · cancellation · abrupt editor disconnect · worker and directory cleanup')
+print('ok - quit · cancellation · abrupt editor and worker exit · mount cleanup')

@@ -142,6 +142,8 @@ With 'notimeout', use ,a.
 Check results                                                  *llmfe-report*
 
 Run `:llmfe report` for timings, review findings and check results.
+Native reports also show workspace preparation time, bytes read through
+the filtered view, bytes privately copied and changed file count.
 
   complete      Checks passed with no recorded gaps or assumptions
   partial       Task ended with some edits or only a subset was kept
@@ -182,7 +184,9 @@ Neovim requires an uppercase initial in scripts. Use :Llmfe there, e.g.
 :llmfe context                                             *:llmfe-context*
     List referenced paths, ranges and retrieval reasons.
 :llmfe report                                               *:llmfe-report*
-    Inspect findings, diagnostics, coverage gaps and verification results.
+    Inspect findings, diagnostics, coverage gaps, verification results and
+    native workspace metrics: preparation time, bytes read, privately
+    copied bytes and changed files.
 :llmfe rollback                                           *:llmfe-rollback*
     Restore the latest matching edit group in memory. Changed or locked
     sources can block rollback. Disk operations and external actions remain.
@@ -208,7 +212,13 @@ Use setup() for editor options. To change the key to <Leader>e:
 >lua
     require("llmfe").setup({ key = "<leader>e" })
 <
-Native mode needs Linux user namespaces and /usr/bin/bwrap.
+Native mode needs Linux user namespaces, /usr/bin/bwrap, /usr/bin/nsenter
+and FUSE 3 with /dev/fuse and /usr/bin/fusermount3. The first request builds
+the bundled helper with /usr/bin/cc and caches it under
+stdpath("cache")/llmfe; libfuse3 headers are required once. Each request uses
+a private copy-on-write workspace at the original project path. The real
+checkout stays untouched until you save or confirm Disk operations, and .git
+stays private.
 Use discovery = false to turn off provider tools and automatic lookups.
 >lua
     require("llmfe").setup({ discovery = false })

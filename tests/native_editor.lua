@@ -50,6 +50,14 @@ if llmfe.status().phase == 'paused' then vim.cmd('Llmfe') end
 local status = llmfe.status()
 assert(status.phase == 'review' and status.total == 3 and not status.error, vim.inspect(status))
 assert(llmfe.report().reviews.independent == 'reviewed')
+local rendered = table.concat(require('llmfe.report').lines(llmfe.report()), '\n')
+assert(
+  rendered:find('workspace %d+ ms', 1)
+    and rendered:find('read %d+ B', 1)
+    and rendered:find('private %d+ B', 1)
+    and rendered:find('%d+ changed', 1),
+  rendered
+)
 assert(not vim.uv.fs_stat(T.root .. '/folder'))
 T.feed('<Left>')
 assert(
