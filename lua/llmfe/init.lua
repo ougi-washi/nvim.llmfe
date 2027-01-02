@@ -72,7 +72,7 @@ function M.setup(options)
     callback = function() editor:invoke(nil, nil, 'key') end
     vim.keymap.set({ 'n', 'x' }, key, callback, { silent = true, desc = 'LLMFE · edit / revise / resume' })
   else
-    opts.key_hint = ':llfme'
+    opts.key_hint = ':llmfe'
   end
   editor = require('llmfe.workspace').new(opts)
   require('llmfe.command').install(editor, M)

@@ -8,7 +8,7 @@ T.setup({
   memory = { persist = true, instructions = 'Use small diffs', conventions = { 'No tabs' } },
 }, { provider = 'codex', model = 'example', effort = 'high', fast = false })
 api.nvim_win_set_cursor(0, { 2, 0 })
-vim.cmd('2Llfme #info.txt fix')
+vim.cmd('2Llmfe #info.txt fix')
 local a = T.take()
 assert(a.prompt:find('Focus main.txt:2-2', 1, true) and a.prompt:find('Read only info.txt', 1, true))
 assert(a.prompt:find('Use small diffs', 1, true) and a.prompt:find('No tabs', 1, true))
@@ -46,7 +46,7 @@ r:finish(
   'WHY main.txt:2 | lower case → capital | main.txt:2\nWHY other.txt:1 | consistency → update | ?\nPASS'
 )
 T.idle()
-if llmfe.status().phase == 'paused' then vim.cmd('Llfme') end
+if llmfe.status().phase == 'paused' then vim.cmd('Llmfe') end
 local status = llmfe.status()
 assert(status.phase == 'review' and status.total == 3 and not status.error, vim.inspect(status))
 assert(llmfe.report().reviews.independent == 'reviewed')
@@ -66,7 +66,7 @@ T.feed('<Up>,a<Down>')
 assert(api.nvim_get_current_buf() == other)
 T.feed('<Esc>')
 assert(llmfe.status().phase == 'paused' and fn.maparg('<Up>', 'n') == '')
-vim.cmd('Llfme')
+vim.cmd('Llmfe')
 T.feed('<Up>')
 assert(api.nvim_get_current_buf() == main)
 local marks = vim.inspect(api.nvim_buf_get_extmarks(main, -1, 0, -1, { details = true }))
@@ -84,7 +84,7 @@ for _, buf in ipairs({ main, other, T.buffer('folder/new.txt') }) do
     end
   end)
 end
-vim.cmd('Llfme changes')
+vim.cmd('Llmfe changes')
 assert(
   T.contents():find('✓ main.txt', 1, true) and T.contents():find('✗ + other.txt', 1, true),
   T.contents()

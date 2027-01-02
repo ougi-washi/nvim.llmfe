@@ -4,15 +4,15 @@ local before = api.nvim_get_commands({})
 vim.cmd('runtime plugin/llmfe.lua')
 local llmfe = require('llmfe')
 local function mapped(key, mode) return vim.fn.maparg(key, mode or 'n', false, true).callback end
-assert(vim.fn.exists(':Llfme') == 2 and vim.g.loaded_llmfe)
+assert(vim.fn.exists(':Llmfe') == 2 and vim.g.loaded_llmfe)
 for command in pairs(api.nvim_get_commands({})) do
-  assert(before[command] or command == 'Llfme', command)
+  assert(before[command] or command == 'Llmfe', command)
 end
 assert(mapped(',a') and mapped(',a', 'x'))
 local shadow = function() end
 vim.keymap.set('n', ',a', shadow, { buf = 0 })
 llmfe.setup({ key = false })
-assert(llmfe.status().key == ':llfme')
+assert(llmfe.status().key == ':llmfe')
 assert(mapped(',a') == shadow)
 vim.keymap.del('n', ',a', { buf = 0 })
 assert(not mapped(',a') and not mapped(',a', 'x'), 'global mapping leaked')

@@ -27,7 +27,7 @@ end
 
 local function reject(range)
   calls = {}
-  vim.cmd(range .. 'Llfme update')
+  vim.cmd(range .. 'Llmfe update')
   phase('review')
   feed('<BS>')
   phase('idle')

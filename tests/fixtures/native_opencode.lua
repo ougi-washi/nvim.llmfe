@@ -174,7 +174,7 @@ llmfe.setup({
   review = { independent = 'required' },
   memory = { persist = false },
 })
-vim.cmd('Llfme Update target value')
+vim.cmd('Llmfe Update target value')
 local reached = vim.wait(16000, function()
   local state = llmfe.status()
   return state.phase == 'error' or (state.running == 0 and state.phase == 'review')

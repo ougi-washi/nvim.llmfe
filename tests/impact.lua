@@ -105,7 +105,7 @@ local function finish(turn)
   turn.done(nil, { edits = {} })
   assert(vim.wait(3000, function() return llmfe.status().ready == 1 end, 3), vim.inspect(llmfe.status()))
   assert(not vim.bo.modified)
-  vim.cmd('Llfme!')
+  vim.cmd('Llmfe!')
 end
 
 local turn = propose('int scale = 2;\n  return n * scale;', 'int factor = 4;\n  return n * factor;', 'high')

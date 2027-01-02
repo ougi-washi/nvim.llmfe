@@ -44,7 +44,7 @@ local function open(name, before, after, keys)
 end
 local function reopen(name, index)
   local count = calls
-  vim.cmd('Llfme changes')
+  vim.cmd('Llmfe changes')
   local seen = 0
   for i, row in ipairs(api.nvim_buf_get_lines(0, 0, -1, true)) do
     if row:find(' ' .. name .. ':', 1, true) then
@@ -71,7 +71,7 @@ for name, prefix in pairs({ gap = '', repeated = 'remove\n' }) do
   key('<CR><Esc>u')
   phase('paused')
   equal(text(), original)
-  vim.cmd('Llfme')
+  vim.cmd('Llmfe')
   phase('review')
   key('<Up>')
   assert(llmfe.status().stale)
@@ -142,7 +142,7 @@ open('cancel', 'a\nx\nb\ny\nc', 'A\nx\nB\ny\nC')
 key('<Up><CR><BS>')
 phase('review')
 equal(llmfe.status().index, 2)
-vim.cmd('Llfme!')
+vim.cmd('Llmfe!')
 phase('idle')
 equal(text(), 'a\nx\nb\ny\nC')
 reopen('cancel', 2)
@@ -209,7 +209,7 @@ vim.o.selection = 'inclusive'
 print('ok - adjacent visual edits preserve newlines and unselected text on undo')
 
 replacement = 'created'
-vim.cmd('Llfme + created-file implement')
+vim.cmd('Llmfe + created-file implement')
 phase('review')
 key('<CR>')
 phase('idle')

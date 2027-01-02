@@ -15,16 +15,16 @@ local function complete(line, expected)
   assert(vim.deep_equal(found, expected), line .. ' ' .. vim.inspect(found))
 end
 local actions = { 'changes', 'context', 'forget', 'history', 'model', 'report', 'rollback' }
-complete('Llfme ', actions)
-complete('Llfme c', { 'changes', 'context' })
-complete('silent Llfme re', { 'report' })
-complete('1,2Llfme ', {})
-complete('Llfme! ', { 'all' })
-complete('Llfme! a', { 'all' })
-complete('Llfme! m', {})
-complete('Llfme model ', {})
-complete('Llfme other text ', {})
-complete('Llfme -- ', {})
+complete('Llmfe ', actions)
+complete('Llmfe c', { 'changes', 'context' })
+complete('silent Llmfe re', { 'report' })
+complete('1,2Llmfe ', {})
+complete('Llmfe! ', { 'all' })
+complete('Llmfe! a', { 'all' })
+complete('Llmfe! m', {})
+complete('Llmfe model ', {})
+complete('Llmfe other text ', {})
+complete('Llmfe -- ', {})
 
 local function request(command, instruction, text)
   vim.cmd(command)
@@ -33,19 +33,19 @@ local function request(command, instruction, text)
   assert(call.targets[1].text == text, vim.inspect(call.targets))
   return call.id
 end
-local one = request('1,2Llfme -- model', 'model', 'first\nsecond')
-local two = request('Llfme model the  "a|b" data', 'model the  "a|b" data', 'first\nsecond\nthird')
-local three = request('3Llfme forget nothing', 'forget nothing', 'third')
+local one = request('1,2Llmfe -- model', 'model', 'first\nsecond')
+local two = request('Llmfe model the  "a|b" data', 'model the  "a|b" data', 'first\nsecond\nthird')
+local three = request('3Llmfe forget nothing', 'forget nothing', 'third')
 for _, action in ipairs(actions) do
-  assert(not pcall(vim.cmd, '1Llfme ' .. action), action)
+  assert(not pcall(vim.cmd, '1Llmfe ' .. action), action)
 end
-for _, command in ipairs({ 'Llfme! al', 'Llfme! all later', 'Llfme! model', '1Llfme! all' }) do
+for _, command in ipairs({ 'Llmfe! al', 'Llmfe! all later', 'Llmfe! model', '1Llmfe! all' }) do
   assert(not pcall(vim.cmd, command), command)
 end
 assert(not next(cancelled) and llmfe.status().running == 3)
-vim.cmd('Llfme! all')
+vim.cmd('Llmfe! all')
 assert(cancelled[one] and cancelled[two] and cancelled[three] and llmfe.status().running == 0)
-assert(vim.trim(fn.execute('Llfme context   ')) == '∅')
+assert(vim.trim(fn.execute('Llmfe context   ')) == '∅')
 assert(vim.tbl_count(calls) == 3 and not vim.bo.modified)
 fn.delete(root, 'rf')
 print('ok - grouped command completion, literal prompts, ranges and safe cancellation')

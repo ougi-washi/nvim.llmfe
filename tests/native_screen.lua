@@ -82,7 +82,7 @@ exec([[
   function visible(text) return screen():find(text, 1, true) end
   function emit(text) agent.output({ kind = 'message', text = text }) end
   vim.keymap.set('n', 'gd', function() jumped = true end)
-  vim.cmd('1Llfme change first')
+  vim.cmd('1Llmfe change first')
 ]])
 expect('#T.calls > 0')
 exec([[
@@ -134,7 +134,7 @@ exec([[
     .. 'WHY example.txt:4 | second note | example.txt:4\nPASS')
 ]])
 expect([[llmfe.status().running == 0 and fn.maparg('g', 'n') == '']])
-input(':llfme<CR>')
+input(':llmfe<CR>')
 expect([[visible('first note') and visible('↳ example.txt:1') and not visible('second note')]])
 expect([[visible('↑↓') and not visible('Alt')]])
 input('<Down>')
@@ -186,7 +186,7 @@ exec([[
   assert(vim.v.errmsg == '', vim.v.errmsg)
   T.setup()
   vim.cmd('normal! gg')
-  vim.cmd('Llfme check input')
+  vim.cmd('Llmfe check input')
 ]])
 -- A failed run with no changes must still have a destination for ,a.
 expect('#T.calls > 0')
@@ -231,20 +231,20 @@ input('<CR>')
 expect([[fn.mode() == 'i' and T.contents() == 'check input']])
 input('<Esc>')
 expect([[here() and visible('! review') and visible(',a output')]])
-input(',a:llfme!<CR>')
+input(',a:llmfe!<CR>')
 expect([[here() and llmfe.status().phase == 'idle' and not visible('! review')]])
 -- Keep both the cause and the shortcut visible on long, unwrapped lines.
 exec([[
   vim.wo.wrap = false
   api.nvim_buf_set_lines(main, 0, 1, false, { ('long source '):rep(60) })
-  vim.cmd('Llfme try native tools')
+  vim.cmd('Llmfe try native tools')
 ]])
 expect('#T.calls > 0')
 exec([[T.take():finish('', 'codex-code-mode-host')]])
 expect([[here() and visible('! codex  execution host unavailable') and visible(',a output')]])
 input(',a')
 expect([[visible('↵ retry') and visible('codex-code-mode-host') and visible('❯ try native tools')]])
-input('<Esc>:llfme!<CR>')
+input('<Esc>:llmfe!<CR>')
 expect([[here() and llmfe.status().phase == 'idle' and not visible('execution host unavailable')]])
 exec([[
   assert(#T.calls == 0 and fn.readfile(T.root .. '/example.txt')[1] == 'one' and vim.bo.modified)

@@ -19,7 +19,7 @@ Requires Neovim 0.12+ and a [configured provider](doc/configuration.md). Native 
 
 ## Make an edit
 
-1. Run **`:llfme model`**. Type to filter, then press Enter at each step. Try `open` → `go flash` or `api flash`. Use ↑ / ↓ to move and ← to go back.
+1. Run **`:llmfe model`**. Type to filter, then press Enter at each step. Try `open` → `go flash` or `api flash`. Use ↑ / ↓ to move and ← to go back.
 2. Open a file or select code. Press **`<leader>a`**. Check the model above the prompt, type a request and press Enter.
 3. Press **`<leader>a`** again for live progress or an error. In the diff, press **Enter** to keep or **Backspace** to undo.
 
@@ -53,22 +53,22 @@ Press `,a` anywhere in the project to resume a request. A selection always start
 
 ## Commands
 
-Type `:llfme`, a space and Tab to see the subcommands. In Lua, use `vim.cmd('Llfme model')`.
+Type `:llmfe`, a space and Tab to see the subcommands. In Lua, use `vim.cmd('Llmfe model')`.
 
 | Command | Action |
 |---|---|
-| `:llfme model` | Choose a model for new requests. Your choice survives restarts. |
-| `:llfme simplify this function` | Send a request directly |
-| `:llfme` | Jump to the oldest waiting review or open the prompt |
-| `:llfme changes` | Revisit edits and reverse decisions |
-| `:llfme history` | Search project requests and replies |
-| `:llfme context` | Inspect referenced files and ranges |
-| `:llfme report` | Inspect checks and review findings |
-| `:llfme!` / `:llfme! all` | Cancel one request / all requests |
-| `:llfme rollback` | Undo the latest edit group across buffers |
-| `:llfme forget` | Stop this project's requests and clear its local history and rollback data |
+| `:llmfe model` | Choose a model for new requests. Your choice survives restarts. |
+| `:llmfe simplify this function` | Send a request directly |
+| `:llmfe` | Jump to the oldest waiting review or open the prompt |
+| `:llmfe changes` | Revisit edits and reverse decisions |
+| `:llmfe history` | Search project requests and replies |
+| `:llmfe context` | Inspect referenced files and ranges |
+| `:llmfe report` | Inspect checks and review findings |
+| `:llmfe!` / `:llmfe! all` | Cancel one request / all requests |
+| `:llmfe rollback` | Undo the latest edit group across buffers |
+| `:llmfe forget` | Stop this project's requests and clear its local history and rollback data |
 
-To send a subcommand as the entire prompt, use `:llfme -- model`.
+To send a subcommand as the entire prompt, use `:llmfe -- model`.
 
 Native agents can edit beyond the selection. Set `discovery = false` to restrict edits to approved ranges and disable agent tools.
 

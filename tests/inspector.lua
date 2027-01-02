@@ -39,7 +39,7 @@ pending.req.on_output('project one activity', 'commentary')
 assert(llmfe.status().activity == 'project one activity')
 open(two)
 assert(llmfe.status().running == 1 and not llmfe.status().activity)
-vim.cmd('Llfme history')
+vim.cmd('Llmfe history')
 assert(api.nvim_win_get_config(0).footer_pos == 'left')
 assert(not llmfe.status().activity and vim.trim(first(0)) == '∅')
 feed('<Esc>')
@@ -57,7 +57,7 @@ for _, kind in ipairs({ 'prompts', 'activity', 'json' }) do
 end
 local report = llmfe.report().id
 vim.cmd.cd(one)
-vim.cmd('Llfme changes')
+vim.cmd('Llmfe changes')
 assert(llmfe.report().id == report and fn.line('$') == 2)
 feed('G<Tab>gg<Tab>')
 assert(fn.line('.') == 2 and fn.getline('.'):find('✗') and fn.getline('.'):find('INITIAL_VALUE;'))
@@ -76,7 +76,7 @@ for i, glyph in ipairs({ '✓', '✗' }) do
 end
 assert(fn.line('.') == 2)
 vim.o.columns = columns
-vim.cmd('Llfme rollback')
+vim.cmd('Llmfe rollback')
 wait(function() return vim.trim(first(0)) == '∅' end)
 assert(first(a) == 'new' and first(b) == 'old')
 feed('<Esc>')
@@ -86,7 +86,7 @@ print('ok - project-local output, report and rollback, compact Unicode list, Tab
 
 -- A picker can reuse our floating window for an unsaved user buffer.
 local parent = api.nvim_get_current_win()
-vim.cmd('Llfme history')
+vim.cmd('Llmfe history')
 local panel, draft = api.nvim_get_current_win(), api.nvim_create_buf(true, false)
 vim.bo[draft].bufhidden = 'wipe'
 api.nvim_buf_set_lines(draft, 0, -1, true, { 'unsaved draft' })

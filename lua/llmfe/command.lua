@@ -3,14 +3,14 @@ local M = {}
 
 local function is_command(head)
   local ok, parsed = pcall(api.nvim_parse_cmd, head, {})
-  return ok and parsed.cmd == 'Llfme' and #parsed.args == 0
+  return ok and parsed.cmd == 'Llmfe' and #parsed.args == 0
 end
 
 local function command_line(leaving)
   local line = fn.getcmdline()
-  local first, last = line:find('llfme%f[%s!%z]')
+  local first, last = line:find('llmfe%f[%s!%z]')
   if not first or (not leaving and last == #line) then return line end
-  local head = line:sub(1, first - 1) .. 'Llfme'
+  local head = line:sub(1, first - 1) .. 'Llmfe'
   if first > 1 and not is_command(head) then return line end
   line = head .. line:sub(last + 1)
   fn.setcmdline(line, fn.getcmdpos())
@@ -58,18 +58,18 @@ function M.install(editor, llmfe)
       if leaving and vim.v.event.abort then return end
       local line = command_line(leaving)
       if not leaving then return end
-      local _, last = line:find("'<%s*,%s*'>%s*Llfme%f[%A]")
+      local _, last = line:find("'<%s*,%s*'>%s*Llmfe%f[%A]")
       if last and is_command(line:sub(1, last)) then visual = fn.visualmode() end
     end,
   })
 
-  api.nvim_create_user_command('Llfme', function(cmd)
+  api.nvim_create_user_command('Llmfe', function(cmd)
     local span = cmd.range > 0 and { cmd.line1, cmd.line2, visual = visual } or nil
     visual = nil
     local arg = vim.trim(cmd.args)
-    if span and (cmd.bang or actions[arg]) then error('llfme: ranges apply only to edits', 0) end
+    if span and (cmd.bang or actions[arg]) then error('llmfe: ranges apply only to edits', 0) end
     if cmd.bang then
-      if arg ~= '' and arg ~= 'all' then error('usage: :llfme! [all]', 0) end
+      if arg ~= '' and arg ~= 'all' then error('usage: :llmfe! [all]', 0) end
       return editor:reset(arg == 'all')
     end
     if actions[arg] then return actions[arg]() end

@@ -77,13 +77,13 @@ vim.o.selection = 'inclusive'
 put('XX foo YY')
 api.nvim_win_set_cursor(0, { 1, 0 })
 replacement = 'bar'
-feed('3lvll:llfme rename<CR>')
+feed('3lvll:llmfe rename<CR>')
 wait()
 assert(sent == 'foo', vim.inspect(sent))
 feed('<CR>')
 assert(read() == 'XX bar YY')
 replacement = 'new'
-feed("03lvll:<C-u>silent '<,'>llfme rename<CR>")
+feed("03lvll:<C-u>silent '<,'>llmfe rename<CR>")
 wait()
 assert(sent == 'bar', vim.inspect(sent))
 feed('<CR>')

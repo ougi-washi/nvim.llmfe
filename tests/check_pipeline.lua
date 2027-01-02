@@ -109,6 +109,6 @@ else
   assert(text() == original)
   print('ok - partial acceptance rechecked in isolation · rollback')
 end
-vim.cmd('Llfme! all')
+vim.cmd('Llmfe! all')
 assert(table.concat(vim.fn.readfile(path), '\n') == original)
 vim.fn.delete(root, 'rf')

@@ -90,7 +90,7 @@ function Editor:finish()
   local summary = {
     { '✓ ' .. self.applied, 'Added' },
     { '   ✗ ' .. (#self.decisions - self.applied), 'Removed' },
-    { '   :llfme changes', 'Comment' },
+    { '   :llmfe changes', 'Comment' },
   }
   local root, order = self.plan.root, self.order
   self:reset()
@@ -99,7 +99,7 @@ function Editor:finish()
   end
   local issue = self.workspace.failure
   if issue and issue.root == root then
-    return self:flash('! ' .. issue.reason .. '  :llfme report', 'DiagnosticWarn', 3000)
+    return self:flash('! ' .. issue.reason .. '  :llmfe report', 'DiagnosticWarn', 3000)
   end
   self:flash(summary, nil, 3000)
 end
@@ -172,7 +172,7 @@ end
 function Editor:pending(issue)
   if self.reopened and self.phase == 'switching' and issue then
     self:reset()
-    return self:flash('! ' .. issue .. '   :llfme history', 'DiagnosticWarn', 3000)
+    return self:flash('! ' .. issue .. '   :llmfe history', 'DiagnosticWarn', 3000)
   end
   self.phase, self.issue, self.locator = 'paused', issue, nil
   self:anchor_pending()

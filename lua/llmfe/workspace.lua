@@ -404,7 +404,7 @@ function Workspace:invoke(instruction, explicit, source)
   if plain and front.phase == 'review' then return front:invoke(instruction) end
   local edit
   if plain and not instruction then
-    -- A waiting diff can overlap the progress hint. :llfme still jumps
+    -- A waiting diff can overlap the progress hint. :llmfe still jumps
     -- to that diff, while the hinted shortcut follows the running job.
     local shortcut = source == 'key'
     if self:output_at_cursor(command, shortcut) then return end

@@ -140,7 +140,7 @@ assert(not llmfe.status().warning and spawned == 1)
 local path = vim.fn.stdpath('state') .. '/llmfe/' .. vim.fn.sha256(opts.root) .. '.json'
 local record = vim.json.decode(table.concat(vim.fn.readfile(path)))
 assert(#record.decisions == 4 and vim.tbl_count(record.sessions) == 1)
-vim.cmd('Llfme forget')
+vim.cmd('Llmfe forget')
 assert(not vim.uv.fs_stat(path))
 vim.system = system
 vim.fn.delete(tmp, 'rf')
