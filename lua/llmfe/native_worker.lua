@@ -2,22 +2,13 @@
 -- traversal, content checks and diff construction stay off the editor loop.
 local uv = vim.uv
 local scope = require('llmfe.scope')
-local project = require('llmfe.project')
+local sensitive = require('llmfe.project').sensitive_asset
 local stamp = require('llmfe.inventory').stamp
 local files = require('llmfe.native_files')
 local actions, state = {}, {}
 local bom = '\239\187\191'
 
--- Binary assets can be modified only by explicitly approved disk
--- operations. Treat control bytes as separators when scanning them for
--- credentials, so a NUL never conceals a sensitive printable fragment.
 local control = '[%z\1-\8\14-\31\127]'
-local function sensitive(raw)
-  if not project.sensitive(raw) then return false end
-  if not raw:find(control) then return true end
-  raw = raw:gsub(control, ' ')
-  return project.sensitive(raw)
-end
 
 local function run(argv, cwd, stdin)
   return vim
@@ -163,6 +154,24 @@ local function snapshot(s, name, overlay)
     s.parents[parent] = true
     parent = vim.fs.dirname(parent)
   end
+  return #raw
+end
+
+local function progress(worker, action, detail)
+  if worker then
+    vim.rpcnotify(
+      1,
+      'nvim_exec_lua',
+      [[require('llmfe.native_workspace').progress(...)]],
+      { worker, action, detail }
+    )
+  end
+end
+
+local function size(bytes)
+  if bytes < 1024 then return bytes .. ' B' end
+  if bytes < 1048576 then return ('%.1f KiB'):format(bytes / 1024) end
+  return ('%.1f MiB'):format(bytes / 1048576)
 end
 
 function actions.open(options)
@@ -183,7 +192,16 @@ function actions.open(options)
   s.parents = {}
   assert(uv.fs_mkdir(s.base, 448))
   assert(uv.fs_mkdir(s.path, 448))
+  local worker = options.progress
+  progress(worker, 'scanning', 'workspace')
   local names, explicit = sources(s, options)
+  local checked, copied, bytes = 0, 0, 0
+  local total, next_update
+  if worker then
+    total = vim.tbl_count(names)
+    progress(worker, 'copying', '0/' .. total .. ' files')
+    next_update = uv.hrtime() + 5e8
+  end
   s.policies = options.policies
   local live_policy = next(s.policies) ~= nil
   -- Apply modified ignore files before copying project data. The original
@@ -197,13 +215,23 @@ function actions.open(options)
         or not scope.ignored(s.root, name, s.rules, false, true, s.policies)
       )
     then
-      snapshot(s, name, options.overlays[name])
+      local count = snapshot(s, name, options.overlays[name])
+      if count then copied, bytes = copied + 1, bytes + count end
+    end
+    checked = checked + 1
+    if worker and checked < total and uv.hrtime() >= next_update then
+      progress(worker, 'copying', ('%d/%d files · %s'):format(checked, total, size(bytes)))
+      next_update = uv.hrtime() + 5e8
     end
   end
+  if worker then progress(worker, 'copied', ('%d files · %s'):format(copied, size(bytes))) end
   for name in pairs(s.locked) do
     if not s.original[name] then error('unavailable reference ' .. name, 0) end
   end
-  if uv.fs_lstat(s.root .. '/.git') and vim.fn.executable('/usr/bin/git') == 1 then git_baseline(s.path) end
+  if uv.fs_lstat(s.root .. '/.git') and vim.fn.executable('/usr/bin/git') == 1 then
+    progress(worker, 'indexing', 'private Git')
+    git_baseline(s.path)
+  end
   return s.stamps
 end
 

@@ -23,7 +23,8 @@ function fake.request(req, reply)
   received = vim.json.decode(req.prompt)
   cb = reply
 end
-llmfe.setup({ provider = fake })
+dofile('tests/fixtures/adapter.lua')(fake)
+llmfe.setup({})
 local function prompt(instruction)
   cb = nil
   llmfe.edit(instruction)

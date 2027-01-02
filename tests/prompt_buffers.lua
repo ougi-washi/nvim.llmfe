@@ -21,13 +21,13 @@ local win, a, b, c = unpack(exec([[
   vim.fn.bufload(b)
   vim.fn.bufload(c)
   vim.bo[b].buflisted, vim.bo[c].buflisted = true, true
+  dofile('tests/fixtures/adapter.lua')({ request = function(req, done)
+    calls[#calls + 1] = vim.json.decode(req.prompt)
+    local target = req.targets[1]
+    done(nil, { edits = { { target = target.id, before = target.text, after = 'revision_' .. #calls } } })
+  end })
   llmfe.setup({
     root = root, key = ',a', discovery = false, memory = { persist = false },
-    provider = { request = function(req, done)
-      calls[#calls + 1] = vim.json.decode(req.prompt)
-      local target = req.targets[1]
-      done(nil, { edits = { { target = target.id, before = target.text, after = 'revision_' .. #calls } } })
-    end },
   })
   return { api.nvim_get_current_win(), api.nvim_get_current_buf(), b, c }
 ]], root))

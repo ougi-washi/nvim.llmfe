@@ -5,6 +5,7 @@ local range = require('llmfe.range')
 local targets = require('llmfe.targets')
 local patch = require('llmfe.patch')
 local investigation = require('llmfe.investigation')
+local model = require('llmfe.model')
 local Editor = require('llmfe.review')
 Editor.__index = Editor
 
@@ -19,16 +20,27 @@ local function compact_error(err)
 end
 
 function Editor.new(workspace)
-  return setmetatable({
-    config = workspace.config,
+  local edit = setmetatable({
     workspace = workspace,
     phase = 'idle',
     serial = 0,
     ns = api.nvim_create_namespace(''),
     view = require('llmfe.view').new(),
-    session = require('llmfe.session').new(workspace.config, workspace.group),
+    sessions = {},
     reports = workspace.reports,
   }, Editor)
+  edit:bind(workspace.config)
+  return edit
+end
+
+function Editor:bind(config)
+  if self.config == config then return end
+  local session = self.sessions[config]
+  if not session then
+    session = require('llmfe.session').new(config, self.workspace.groups[config])
+    self.sessions[config], self.workspace.sessions[session] = session, true
+  end
+  self.config, self.session, self.effective = config, session, nil
 end
 
 function Editor:reset(discard)
@@ -54,9 +66,10 @@ function Editor:reset(discard)
   range.clear(self.ns)
   self.origin, self.plan, self.hunks, self.index, self.decisions = nil, nil, nil, nil, nil
   self.applied, self.confirm, self.issue, self.stale = 0, nil, nil, nil
-  self.retry, self.instruction, self.refs = nil, nil, nil
+  self.retry, self.instruction, self.refs, self.effective = nil, nil, nil, nil
   self.inspection, self.approval, self.rollback = nil, nil, nil
   self.locator, self.outcome, self.order = nil, nil, nil
+  self.session:release_idle()
   self.workspace:refresh()
 end
 
@@ -91,14 +104,6 @@ function Editor:finish()
   self:flash(summary, nil, 3000)
 end
 
-local function failure_label(provider, err)
-  if err == 'codex-code-mode-host' then return 'codex  execution host unavailable' end
-  if err == 'codex-exec-server' then return 'codex  execution server unavailable' end
-  if err == 'executable' then return provider .. '  executable unavailable' end
-  if err == 'review' then return 'review incomplete' end
-  return err
-end
-
 function Editor:failed_request()
   if self.activity then return end
   local h = self.hunks and self.hunks[self.index]
@@ -113,6 +118,7 @@ end
 -- Keep off-screen outcomes discoverable after releasing the job and targets.
 function Editor:result(err, log)
   local origin, instruction, order = self.origin, self.instruction, self.order
+  local selection = self.effective or self.config
   local report = err and log and (self.inspection or { error = err })
   -- Archiving pending disk operations releases the original selection text.
   if report and origin then origin = vim.tbl_extend('force', {}, origin) end
@@ -134,7 +140,8 @@ function Editor:result(err, log)
   local key = log and vim.fn.keytrans(vim.keycode(self.config.key_hint))
   self.outcome = {
     buf = buf, row = row, root = origin and origin.root, path = origin and origin.path,
-    label = log and failure_label(self.config.provider, err) or err, key = key, report = report,
+    selection = selection,
+    label = err and model.problem(self.config.provider, err), key = key, report = report,
   }
   if api.nvim_buf_is_loaded(buf) then
     row = math.min(row, api.nvim_buf_line_count(buf) - 1)
@@ -142,7 +149,7 @@ function Editor:result(err, log)
     if err and log then
       self.view:failure(buf, row, self.outcome.label, key)
     else
-      local message = err and ('! ' .. err .. '   ' .. self.config.key_hint .. ' ↻') or '∅ 0'
+      local message = err and ('! ' .. self.outcome.label .. '   ' .. self.config.key_hint .. ' ↻') or '∅ 0'
       self.view:status(buf, row, message, err and 'DiagnosticWarn' or 'DiagnosticInfo')
     end
   end
@@ -153,7 +160,10 @@ function Editor:error(err)
   err = compact_error(err)
   -- Native requests can fail while resolving references, before a run exists.
   local log = self.activity and require('llmfe.native').enabled(self.config) and self.activity.log
-  if self.activity then self.activity:finish('! ' .. err) end
+  if self.activity then
+    if not log and self.config.model then self.activity.log:event('! ', model.explain(self.config.provider, err)) end
+    self.activity:finish('! ' .. err)
+  end
   if not self.hunks then return self:result(err, log) end
   if self:background() then return self:pending(err) end
   return self:display(err)
@@ -353,6 +363,8 @@ end
 
 function Editor:instruct(instruction, submit, default)
   local input = require('llmfe.input')
+  if not self.hunks then self:bind(self.workspace.config) end
+  if not self.config.provider then default, instruction = instruction or default, nil end
   local prompts, root = self.workspace.prompts, self.origin.root
   prompts[root] = prompts[root] or require('llmfe.prompt_history').open(root, self.workspace.group.primary)
   if instruction then
@@ -363,7 +375,11 @@ function Editor:instruct(instruction, submit, default)
   -- WinLeave and InsertEnter when the prompt opens.
   local serial, buf = self.serial, api.nvim_get_current_buf()
   self.phase = 'prompt'
-  local opts = { default = default, history = prompts[root], provider = self.config.provider }
+  local opts = {
+    default = default, history = prompts[root],
+    selection = function() return self.config end,
+    choose = not self.hunks and function() self.workspace:choose_model() end or nil,
+  }
   local function detach()
     self.workspace:remove_draft(self)
     self.draft, self.cancel_io = nil, nil
@@ -385,6 +401,7 @@ function Editor:instruct(instruction, submit, default)
     detach()
     draft.cancel()
   end
+  if not self.config.provider then self.workspace:choose_model() end
 end
 
 -- A retry is only a draft. Keep the outcome until the user sends it, and

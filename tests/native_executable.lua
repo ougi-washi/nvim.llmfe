@@ -38,10 +38,9 @@ fails('codex', 'codex-code-mode-host')
 local llmfe = require('llmfe')
 vim.cmd.edit(ws.root .. '/dirty.txt')
 vim.api.nvim_buf_set_lines(0, 0, -1, true, { 'unsaved' })
+require('llmfe.model').load = function() return { provider = 'codex', model = 'example' } end
 llmfe.setup({
   root = ws.root,
-  provider = 'codex',
-  command = { entry, 'app-server' },
   memory = { persist = false },
 })
 llmfe.edit('try the configured Codex')

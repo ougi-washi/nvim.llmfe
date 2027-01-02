@@ -13,11 +13,11 @@ if restart ~= 'after' then vim.fn.writefile({ old }, root .. '/' .. dep) end
 vim.cmd.edit(root .. '/' .. src)
 local turns = {}
 local function setup()
+  dofile('tests/fixtures/adapter.lua')({ request = function(req, done)
+    turns[#turns + 1] = { body = vim.json.decode(req.prompt), done = done }
+  end })
   llmfe.setup({
     root = root,
-    provider = { request = function(req, done)
-      turns[#turns + 1] = { body = vim.json.decode(req.prompt), done = done }
-    end },
   })
   llmfe.edit('update behavior')
 end

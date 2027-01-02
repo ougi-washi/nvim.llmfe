@@ -1,20 +1,29 @@
 local http = require('llmfe.providers.http')
 local process = require('llmfe.providers.process')
+local models = require('llmfe.providers.opencode_models')
 local M = {}
 
 local deny = { action = '*', resource = '*', effect = 'deny' }
 
+function M.environment(password)
+  return {
+    OPENCODE_PASSWORD = password,
+    OPENCODE_DISABLE_PROJECT_CONFIG = '1',
+    OPENCODE_DISABLE_CLAUDE_CODE = '1',
+    OPENCODE_DISABLE_AUTOUPDATE = '1',
+    OPENCODE_CONFIG_CONTENT = vim.json.encode({ permissions = { deny } }),
+  }
+end
+
 local function valid_id(id) return type(id) == 'string' and id:match('^[%w_-]+$') ~= nil end
 
-local function select_model(config, models)
+local function select_model(config, entries)
   local match
-  for _, m in ipairs(models) do
-    if
-      m.enabled ~= false
-      and (not config.model or config.model == m.providerID .. '/' .. m.id or config.model == m.id)
-    then
-      if match then return nil, 'model' end -- Ambiguous bare ID.
+  for _, m in ipairs(entries) do
+    local id = models.id(m)
+    if id and (not config.model or config.model == id) then
       match = m
+      break
     end
   end
   if not match then return nil, 'missing' end
@@ -28,20 +37,27 @@ end
 
 -- Results arrive newest first. Require the acknowledged user message underneath
 -- the assistant reply, otherwise an interrupted turn could replay an old patch.
-local function proposal(messages, id)
+local function proposal(messages, id, failure)
   local answer
   for _, msg in ipairs(messages) do
+    if msg.type == 'idle' and not answer and msg.outcome ~= 'succeeded' then
+      failure = models.category(msg.error) or failure or 'turn'
+    end
     if msg.type == 'assistant' and not answer then answer = msg end
     if msg.type == 'user' then
-      if msg.id ~= id or not answer then return 'stale' end
-      if answer.error and answer.error ~= vim.NIL then return 'turn' end
+      if msg.id ~= id then return 'stale' end
+      if answer and answer.error and answer.error ~= vim.NIL then
+        return models.category(answer.error) or failure or 'turn'
+      end
+      if failure then return failure end
+      if not answer then return 'stale' end
       local text = {}
       for _, part in ipairs(answer.content) do
         if part.type == 'tool' then return 'permission' end
         if part.type == 'text' then text[#text + 1] = part.text end
       end
       if #text == 0 then return 'empty' end
-      return nil, table.concat(text)
+      return nil, table.concat(text), answer.model
     end
   end
   return 'stale'
@@ -81,7 +97,11 @@ local function new_server()
         if owner then owner.event(event.type, event.data) end
       end,
     }, function()
-      if server.proc == child then server.events = nil end
+      if server.proc ~= child then return end
+      server.events = nil
+      for _, client in pairs(server.sessions) do
+        client.progress('waiting', 'response · stream interrupted')
+      end
     end)
   end
 
@@ -111,13 +131,15 @@ local function new_server()
     client.disconnect(reason)
   end
 
-  function server.connect(client, config, cwd)
+  function server.connect(client, cwd)
     if server.proc then
       client.proc = server.proc
-      if server.url then client.ready() end
+      if server.url then return client.ready() end
+      client.progress('waiting', 'OpenCode server')
       return
     end
-    local argv = vim.deepcopy(config.command or { 'opencode', 'serve' })
+    client.progress('starting', 'OpenCode server')
+    local argv = require('llmfe.providers.command')('opencode')
     vim.list_extend(argv, { '--stdio', '--hostname', '127.0.0.1', '--port', '0' })
     local password = vim.base64.encode(vim.uv.random(32))
     local headers = { Authorization = 'Basic ' .. vim.base64.encode('opencode:' .. password) }
@@ -131,6 +153,9 @@ local function new_server()
         or not msg.url:match('^http://127%.0%.0%.1:%d+$')
       then
         return shutdown('url')
+      end
+      for waiting in pairs(server.clients) do
+        if waiting.proc == child then waiting.progress('connecting', 'OpenCode server') end
       end
       server.cancel = http.request({
         url = msg.url .. '/api/info',
@@ -151,13 +176,7 @@ local function new_server()
     end
     child, err = process.spawn(argv, {
       cwd = cwd,
-      env = {
-        OPENCODE_PASSWORD = password,
-        OPENCODE_DISABLE_PROJECT_CONFIG = '1',
-        OPENCODE_DISABLE_CLAUDE_CODE = '1',
-        OPENCODE_DISABLE_AUTOUPDATE = '1',
-        OPENCODE_CONFIG_CONTENT = vim.json.encode({ permissions = { deny } }),
-      },
+      env = M.environment(password),
       on_message = ready,
       -- Once the URL arrives, replies use HTTP exclusively.
       stdout_done = function() return server.cancel or server.url end,
@@ -181,6 +200,13 @@ local function adapter(server)
   local config, cwd, desired, session, model
   local job, queued, cancel_http
   local serial = 0
+
+  function client.progress(action, detail)
+    if not job or job.cancelled or job.compact then return end
+    if job.action == action and job.detail == detail and action ~= 'retrying' then return end
+    job.action, job.detail = action, detail
+    process.activity(job.request, action, detail)
+  end
 
   local function output(owner, text)
     if type(text) ~= 'string' then return end
@@ -264,15 +290,49 @@ local function adapter(server)
     end)
   end
 
+  local function status(action, reason)
+    if action == 'failed' then job.failure = reason end
+    client.progress(action, reason)
+  end
+
+  local function mismatch(actual)
+    if not model or type(actual) ~= 'table' then return end
+    local id, effort, err = models.route(model, actual)
+    if not err then return end
+    local detail = err == 'effort' and effort and (id .. ' · ' .. effort) or id
+    return { reason = err, detail = detail or 'model' }
+  end
+
+  local function reject(route)
+    client.progress('rerouted', route.detail)
+    disconnect(route.reason)
+  end
+
   -- The event stream can run ahead of the HTTP acknowledgement. Keep
   -- deltas private until the exact user message and assistant step match.
   function client.event(kind, data)
-    if not job or not job.submitted or job.compact or job.cancelled or not job.request.on_output then return end
+    if not job or not job.submitted or job.compact or job.cancelled then return end
     if kind == 'session.inbox.delivered' then
-      job.delivery, job.message, job.early = data.inboxID, nil, nil
+      job.delivery, job.message, job.early, job.pending = data.inboxID, nil, nil, nil
+    elseif job.delivery and (kind == 'session.retry.scheduled' or kind == 'session.execution.failed') then
+      local action = kind == 'session.retry.scheduled' and 'retrying' or 'failed'
+      local reason = models.category(data.error) or 'turn'
+      if not job.admitted then
+        job.pending = { action, reason }
+      elseif job.delivery == job.admitted then
+        status(action, reason)
+      end
     elseif kind == 'session.step.started' and job.delivery then
       job.message = data.assistantMessageID
-    elseif kind == 'session.text.delta' and job.message and job.message == data.assistantMessageID
+      local issue = mismatch(data.model)
+      if issue and not job.admitted then
+        job.mismatches = job.mismatches or {}
+        job.mismatches[job.delivery] = issue
+      elseif issue and job.delivery == job.admitted then
+        return reject(issue)
+      end
+    elseif kind == 'session.text.delta' and job.request.on_output
+        and job.message and job.message == data.assistantMessageID
         and type(data.delta) == 'string' then
       if not job.admitted then
         job.early = job.early or {}
@@ -289,6 +349,10 @@ local function adapter(server)
     if not valid_id(id) then return disconnect('protocol') end
     job.admitted = id
     if job.cancelled then return interrupt() end
+    if job.mismatches and job.mismatches[id] then return reject(job.mismatches[id]) end
+    job.mismatches = nil
+    client.progress('waiting', 'model response')
+    if job.pending and job.delivery == id then status(unpack(job.pending)) end
     if job.early and job.delivery == id then
       local owner = job
       output(job, table.concat(job.early))
@@ -316,7 +380,10 @@ local function adapter(server)
       else
         api('GET', path .. '?order=desc', nil, function(reply, read_err)
           if read_err then return finish(read_err) end
-          finish(proposal(reply.data, id))
+          local reason, value, reported = proposal(reply.data, id, job.failure)
+          local issue = mismatch(reported)
+          if issue then return reject(issue) end
+          finish(reason, value)
         end)
       end
     end)
@@ -325,9 +392,10 @@ local function adapter(server)
   local function submit()
     if job.cancelled then return finish('cancelled') end
     local req = job.request
-    if req.on_output then server.subscribe() end
+    if model or req.on_output or req.on_activity then server.subscribe() end
     local text = table.concat({ req.system, vim.json.encode({ schema = req.schema }), req.prompt }, '\n')
     job.submitted = true
+    client.progress('sending', models.id(model) or 'prompt')
     api('POST', 'session/' .. session .. '/prompt', { text = text }, wait)
   end
 
@@ -335,6 +403,7 @@ local function adapter(server)
     if job.cancelled then return finish('cancelled') end
     if desired and not valid_id(desired) then return finish('session') end
     local path = desired and 'session/' .. desired or 'session'
+    client.progress(desired and 'resuming' or 'opening', 'session')
     local body
     if not desired then
       body = { permissions = { deny }, model = model, title = 'llmfe', location = { directory = cwd } }
@@ -382,30 +451,38 @@ local function adapter(server)
   -- /model can return the same partial snapshot for as long as plugins
   -- are loading. For a location-scoped catalog, OpenCode publishes plugin
   -- results after activation. Re-read the catalog once they are available.
-  local function discover(settled)
-    api('GET', config.model and 'model' or 'model/default', nil, function(result, err)
+  local function discover(settled, pages, cursor)
+    local path = config.model and 'model' or 'model/default'
+    if cursor then path = path .. '?cursor=' .. vim.uri_encode(cursor) end
+    api('GET', path, nil, function(result, err)
       if err then return disconnect(err) end
-      local models = result.data
-      if not config.model then models = type(models) == 'table' and { models } or {} end
-      if not vim.islist(models) then return disconnect('protocol') end
-      local selected, reason = select_model(config, models)
+      local entries = result.data
+      if not config.model then entries = type(entries) == 'table' and { entries } or {} end
+      if not vim.islist(entries) then return disconnect('protocol') end
+      local selected, reason = select_model(config, entries)
       if selected then
         model = selected
         return open_session()
       end
       if reason ~= 'missing' then return disconnect(reason) end
-      if settled then return disconnect('model') end
-      local old = job
-      local function poll()
-        vim.defer_fn(function()
-          if job == old then discover() end
-        end, 250)
+      local more = result.cursor and result.cursor.next
+      if type(more) == 'string' and more ~= '' then
+        pages = pages or {}
+        if pages[more] then return disconnect('protocol') end
+        pages[more] = true
+        return discover(settled, pages, more)
       end
-      if not result.location then return poll() end
+      if settled or not result.location then return disconnect('model') end
+      local old = job
       api('GET', 'plugin', nil, function(plugins, issue)
         if issue then return disconnect(issue) end
         if not vim.islist(plugins.data) then return disconnect('protocol') end
-        if #plugins.data == 0 then return poll() end
+        if #plugins.data == 0 and plugins.location and plugins.location.directory == cwd then
+          client.progress('waiting', 'OpenCode plugins')
+          return vim.defer_fn(function()
+            if job == old then discover() end
+          end, 250)
+        end
         discover(true)
       end)
     end)
@@ -413,8 +490,9 @@ local function adapter(server)
 
   function client.ready()
     if job.cancelled then return finish('cancelled') end
-    if job.request.on_output then server.subscribe() end
+    if config.model or job.request.on_output or job.request.on_activity then server.subscribe() end
     if model or (not config.model and not config.effort) then return open_session() end
+    client.progress('checking', config.model or 'default model')
     discover()
   end
 
@@ -446,7 +524,7 @@ local function adapter(server)
     if session then return submit() end
     cwd = cwd or process.workspace(config.root)
     if not cwd then return finish('workspace') end
-    server.connect(client, config, cwd)
+    server.connect(client, cwd)
   end
 
   function a.cancel(id)

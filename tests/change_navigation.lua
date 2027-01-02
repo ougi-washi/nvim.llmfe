@@ -57,18 +57,18 @@ local function select_change(path, decision)
   error(('missing %s %s in %s'):format(path, decision, vim.inspect(rows)))
 end
 
+dofile('tests/fixtures/adapter.lua')({
+  request = function(req, reply)
+    calls[#calls + 1] = vim.json.decode(req.prompt)
+    local edits = {}
+    for i, t in ipairs(req.targets) do
+      edits[i] = { target = t.id, before = t.text, after = assert(replacements[t.path]) }
+    end
+    reply(nil, { edits = edits })
+  end,
+})
 llmfe.setup({
   root = root, discovery = false, memory = { persist = false },
-  provider = {
-    request = function(req, reply)
-      calls[#calls + 1] = vim.json.decode(req.prompt)
-      local edits = {}
-      for i, t in ipairs(req.targets) do
-        edits[i] = { target = t.id, before = t.text, after = assert(replacements[t.path]) }
-      end
-      reply(nil, { edits = edits })
-    end,
-  },
 })
 
 local source = 'alpha\nkeep 1\nbeta\nkeep 2\ngamma\nkeep 3\ndelta'

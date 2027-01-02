@@ -4,7 +4,6 @@ Pass overrides to `setup` or lazy.nvim's `opts`. Unknown keys raise an error.
 
 ```lua
 require("llmfe").setup({
-  provider = "opencode",
   key = "<leader>e",
   memory = {
     instructions = {
@@ -21,26 +20,29 @@ Plain text works. LLMFE sends it on every edit, refinement, correction and
 review. Prompt history stores what you typed. Provider permissions and
 sandbox settings control which commands can actually run.
 
-## Providers
+## Choose a model
 
-| `provider` | Requirements | Mode |
+Open **`:LLMFEModel`** or press **Tab** in a new prompt. First use opens the picker automatically. Nothing is selected until you confirm.
+
+- Use ↑ / ↓ and Enter. Search the list with `/`. Go back with ← or cancel with Esc.
+- Check the source before choosing. **OpenCode Go** and **OpenCode API** can offer the same model name. The full ID identifies the route.
+- Choose Fast or Standard for supported Codex models, then a reasoning level if offered.
+- The prompt shows the selection. A switch applies to drafts, retries and new tasks. Running requests, reviews and refinements keep their original model.
+
+LLMFE saves one choice across projects in `stdpath("state")/llmfe/model.json`, separately from project history. Configure accounts in the provider CLI. Model settings live in the picker. Remove `provider`, `model`, `effort`, `fast`, `command`, `url` and `providers` from `setup()` and Lazy `opts`.
+
+| Provider | Requirements | Mode |
 |---|---|---|
-| `"codex"` (default) | Configured `codex app-server` | Native |
-| `"opencode"` | OpenCode 2.x with `opencode serve` | Native |
-| `"claude"` | Claude Code CLI | Isolated |
-| `"pi"` | Pi CLI with RPC | Isolated |
-| `"acp"` | Gemini CLI with `gemini --acp` and deny-all policy | Isolated |
-| `"local"` | Running loopback server with `/models`, `/chat/completions` and JSON schema support | Isolated |
+| Codex | Configured `codex app-server` | Native |
+| OpenCode | OpenCode 2.x with `opencode serve` | Native |
+| Pi | Pi CLI with RPC | Isolated |
+| Claude | Claude Code CLI | Isolated |
+| Gemini | Gemini CLI with `gemini --acp` and deny-all policy | Isolated |
+| Local | Loopback server with `/models`, `/chat/completions` and JSON schema support | Isolated |
 
-| Option | Usage |
-|---|---|
-| `key` | Default `"<leader>a"`. Set `false` for commands only. Existing mappings take priority. |
-| `model` | Omit to inherit. Use `"provider/model"` to disambiguate OpenCode models. |
-| `effort` | Omit to inherit. Use a supported model level or OpenCode variant ID. Unavailable for Gemini ACP. |
-| `fast` | Codex only. Omit to inherit, `true` for Fast, `false` for Standard. |
-| `command` | Override the full command, including arguments, e.g. `{ "/opt/bin/codex", "app-server" }`. |
-| `url` | Local server base URL. Default `"http://127.0.0.1:8012/v1"`. |
-| `providers` | Register [Lua adapters](adapters.md) by name. Overriding a built-in selects isolated mode. |
+For **Local**, press `u` to change the server URL. The default is `http://127.0.0.1:8012/v1`. For a [Lua adapter](adapters.md), register it before setup.
+
+Set `key` to change the shortcut (default `"<leader>a"`) or `false` for commands only. Existing mappings take priority.
 
 ## Choose the edit scope
 
@@ -96,13 +98,18 @@ and detaches the session. Provider retention settings apply separately.
 
 ## Troubleshooting
 
+Use `<leader>a` during a request to see the current step, elapsed time and activity. Use `:LLMFEReport` for the exact route, timings and checks.
+
+The picker reads model metadata without sending your prompt. Access, quota or connection errors can still arise when you submit a task. Claude Code may run its own one-token availability check for custom models at submission.
+
 | Symptom | Action |
 |---|---|
 | No shortcut | Check `:verbose nmap <leader>a` and `:verbose xmap <leader>a`. Use `:LLMFE` or set a different `key`. |
 | Codex warns about `multi_agent` | Remove `multi_agent` from `[features]` in `~/.codex/config.toml`. Use `enabled = true` under `[agents]` to keep subagents enabled. |
 | Codex execution host or server unavailable | Check `:echo exepath('codex')`. Standalone installs need matching `codex-code-mode-host` and `codex-exec-server` next to the resolved executable. |
 | Bubblewrap or workspace error | Check Linux user namespaces and `/usr/bin/bwrap`. Choose a project directory below home or in a separate workspace. Avoid system paths, home itself and `/tmp` itself. |
-| `! model`, `! effort` or `! fast` | Remove the override or select a supported provider setting. |
+| Sign-in, account change or unavailable model | Check the provider CLI, reopen `:LLMFEModel` and confirm the route. |
+| Connection failed or interrupted | Check the provider service or local URL. Enter retries a failed lookup. Esc cancels it. |
 | Failed request, stale text or conflict | See `:help llmfe-retry` for recovery and rollback. |
 
 [Quick start](../README.md) · [Neovim help](llmfe.txt) · [Development](development.md)

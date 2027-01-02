@@ -11,6 +11,11 @@ function Journal.open(root, kind)
   return setmetatable({ dir = dir, path = path }, Journal)
 end
 
+function Journal.selection()
+  local dir = vim.fn.stdpath('state') .. '/llmfe'
+  return setmetatable({ dir = dir, path = dir .. '/model.json' }, Journal)
+end
+
 local function private(stat, kind, mask)
   return stat and stat.type == kind
     and (not uv.getuid or (stat.uid == uv.getuid() and bit.band(stat.mode, mask) == 0))
@@ -71,6 +76,19 @@ function Journal:append(item)
   local closed = uv.fs_close(fd)
   if not closed or written ~= #line + 1 then return nil, 'state' end
   return true
+end
+
+function Journal:replace(item)
+  if not directory(self, true) then return nil, 'state' end
+  local ok, line = pcall(vim.json.encode, item)
+  if not ok then return nil, 'state' end
+  local fd, path = uv.fs_mkstemp(self.path .. '.XXXXXX')
+  if not fd then return nil, 'state' end
+  local size = uv.fs_write(fd, line .. '\n', 0)
+  local closed = uv.fs_close(fd)
+  if closed and size == #line + 1 and uv.fs_rename(path, self.path) then return true end
+  uv.fs_unlink(path)
+  return nil, 'state'
 end
 
 local function scan(fd, size, consume)

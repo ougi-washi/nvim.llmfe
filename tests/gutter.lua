@@ -22,7 +22,8 @@ local fake = {
     })
   end,
 }
-llmfe.setup({ key = ',a', provider = fake, discovery = false, memory = { persist = false } })
+dofile('tests/fixtures/adapter.lua')(fake)
+llmfe.setup({ key = ',a', discovery = false, memory = { persist = false } })
 vim.cmd('LLMFE uppercase in this file')
 assert(vim.wait(1000, function() return llmfe.status().phase == 'review' end, 5))
 local original = dots()

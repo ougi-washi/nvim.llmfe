@@ -7,17 +7,17 @@ vim.env.XDG_STATE_HOME = dir .. '/state'
 fn.mkdir(root, 'p')
 vim.g.mapleader = ','
 local replacement, requested, calls = nil, nil, 0
+dofile('tests/fixtures/adapter.lua')({
+  request = function(req, done)
+    local t = req.targets[1]
+    requested, calls = t.text, calls + 1
+    done(nil, { edits = { { target = t.id, before = t.text, after = replacement } } })
+  end,
+})
 llmfe.setup({
   root = root,
   discovery = false,
   memory = { persist = false },
-  provider = {
-    request = function(req, done)
-      local t = req.targets[1]
-      requested, calls = t.text, calls + 1
-      done(nil, { edits = { { target = t.id, before = t.text, after = replacement } } })
-    end,
-  },
   semantic = function(files)
     for _, file in ipairs(files) do
       if file.path == 'pair' and file.text == 'A\nkeep\nb' then

@@ -8,14 +8,14 @@ fn.writefile({ 'other file' }, root .. '/b.txt')
 vim.cmd.edit(root .. '/a.txt')
 local source = api.nvim_get_current_buf()
 local calls, cancelled = {}, {}
+dofile('tests/fixtures/adapter.lua')({
+  request = function(req, done)
+    calls[req.instruction] = { send = req.on_output, id = req.id, done = done }
+  end,
+  cancel = function(id) cancelled[id] = true end,
+})
 local config = {
   root = root, discovery = false, memory = { persist = false },
-  provider = {
-    request = function(req, done)
-      calls[req.instruction] = { send = req.on_output, id = req.id, done = done }
-    end,
-    cancel = function(id) cancelled[id] = true end,
-  },
 }
 vim.g.mapleader = ','
 local function feed(keys) api.nvim_feedkeys(vim.keycode(keys), 'mx', false) end

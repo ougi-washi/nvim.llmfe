@@ -11,6 +11,7 @@ local prompts = require('llmfe.native.prompts')
 local questions = require('llmfe.native.questions')
 local isolate = require('llmfe.native_isolate')
 local report = require('llmfe.report')
+local model = require('llmfe.model')
 local M, Run = {}, {}
 Run.__index = Run
 
@@ -22,7 +23,7 @@ end
 
 function M.enabled(config)
   local name = config.provider
-  return config.discovery and (name == 'codex' or name == 'opencode') and not (config.providers or {})[name]
+  return config.discovery and (name == 'codex' or name == 'opencode')
 end
 
 function Run:log(prefix, value)
@@ -90,7 +91,7 @@ function Run:finish(err)
   -- the error that ended the editing turn.
   local cause = self.edit_error or err
   local reason = cause and failure_code(cause)
-  if err then self:log('! ', tostring(err)) end
+  if err then self:log('! ', model.explain(self.provider, tostring(err))) end
   if not reason and r.reviews.independent ~= 'reviewed' then reason = 'review' end
   if self.problems and #self.problems > 0 then reason = reason or 'buffer' end
   if not reason and r.verification.required_failed then reason = 'verification' end
@@ -127,7 +128,7 @@ function Run:finish(err)
     self.refined.retry = { instruction = self.refinement, log = self.activity.log, report = r }
   end
   if not reason and #edit.decisions == #edit.hunks then return edit:finish() end
-  if not foreground or edit.workspace.panel or edit.workspace.front ~= edit then
+  if not foreground or edit.workspace.panel or edit.workspace.picker or edit.workspace.front ~= edit then
     return edit:pending(reason)
   end
   edit:display(reason)
@@ -145,7 +146,15 @@ end
 function Run:event(event, reviewer)
   if self.cancelled then return false end
   local actor = reviewer and 'reviewer' or event.actor or self.provider
-  if event.kind == 'checkpoint' then
+  if event.kind == 'model' then
+    local selected = vim.tbl_extend('force', { provider = self.provider }, event)
+    if not reviewer then
+      self.edit.effective = selected
+      self.report.model = model.label(selected, true)
+    end
+    local actual = model.label(selected, true)
+    if actual ~= model.label(self.edit.config, true) then self:log('› ' .. actor .. '  ', actual) end
+  elseif event.kind == 'checkpoint' then
     if not reviewer then self:scan() end
   elseif event.kind == 'warning' then
     self:log('! ' .. actor .. '  ', event.detail)
@@ -248,7 +257,7 @@ function Run:review(changes)
     if not local_defects then self:show('llmfe', 'checking', 'local') end
     reconcile()
   end
-  self:show('llmfe', 'preparing', 'review')
+  self:show('llmfe', 'building', 'review diff')
   self.stop_patch = self.ws:review_patch(function(err, path)
     if self.cancelled then return end
     self.stop_patch = nil
@@ -270,6 +279,7 @@ function Run:mirrored(changes)
   local foreground = edit.phase == 'generating'
     and edit.workspace.front == edit
     and not edit.workspace.panel
+    and not edit.workspace.picker
     and not edit:background()
   local win, buf = api.nvim_get_current_win(), api.nvim_get_current_buf()
   local operations, errors = buffers.sync(edit, self, changes)
@@ -351,21 +361,20 @@ function Run:edit_turn(prompt)
   self:turn(prompt, false, function(err)
     stop(self, 'stop_watch')
     self.edit_error = err
-    if err then self:log('! ' .. self.provider .. '  ', tostring(err)) end
+    if err then self:log('! ' .. self.provider .. '  ', model.explain(self.provider, tostring(err))) end
     self:scan(true)
   end)
 end
 
 function Run:open(names)
   local plan = self.edit.plan
-  self.report.stage = 'preparing'
+  self.report.stage = 'starting'
   -- Check before copying the project, then keep the same installation
   -- for the whole request even if a package manager updates its symlink.
-  local command = self.edit.config.command
-  local files, problem = isolate.runtime(self.provider, command and command[1] or self.provider)
+  local files, problem = isolate.runtime(self.provider, self.provider)
   if not files then return self:finish(problem) end
   self.executable = files[1]
-  self:show('llmfe', 'preparing', self.location.path)
+  self.activity:native('llmfe', { action = 'starting', detail = 'workspace', progress = 'copy' })
   self.stop_open = require('llmfe.native_workspace').open({
     root = plan.root,
     exclude = plan.exclude,
@@ -373,6 +382,12 @@ function Run:open(names)
     provider = self.provider,
     targets = names,
     unnamed = self.unnamed,
+    progress = function(action, detail)
+      if self.cancelled or self.ws then return end
+      self.report.stage = action
+      local progress = action == 'indexing' or action == 'checking'
+      self.activity:native('llmfe', { action = action, detail = detail, progress = progress and 'setup' or 'copy' })
+    end,
   }, function(err, ws)
     if self.cancelled then return end
     self.stop_open = nil
@@ -425,7 +440,8 @@ function M.start(edit, plan, origin, focus)
   run.record = edit.session:project(plan.root)
   workspace.native_sessions = workspace.native_sessions or {}
   run.sessions = workspace.native_sessions
-  run.key = plan.root .. '\0' .. run.policy
+  run.key = plan.root .. '\0' .. run.record:key(run.policy)
+  run.report.model = model.label(edit.config, true)
   local primary = run.record:id(run.policy)
   run.session_id = state.session_id or primary
   run.primary = run.session_id == primary

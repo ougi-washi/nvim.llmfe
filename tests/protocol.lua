@@ -14,7 +14,8 @@ local adapter = {
     pending[#pending + 1] = { request = req, done = cb, json = vim.json.decode(req.prompt) }
   end,
 }
-llmfe.setup({ root = root, provider = adapter, memory = { persist = false } })
+dofile('tests/fixtures/adapter.lua')(adapter)
+llmfe.setup({ root = root, memory = { persist = false } })
 local function input()
   local n = #pending
   llmfe.edit('use a different value')

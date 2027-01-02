@@ -21,10 +21,8 @@ local function setup(name)
       done(nil, { edits = { { target = t.id, before = t.text, after = 'replacement' } } })
     end,
   }
-  llmfe.setup({
-    root = root, discovery = false, review = { independent = false },
-    provider = name, providers = { [name] = provider },
-  })
+  dofile('tests/fixtures/adapter.lua')(provider, name)
+  llmfe.setup({ root = root, discovery = false, review = { independent = false } })
 end
 
 local function reject(range)
@@ -60,21 +58,21 @@ write('b.txt', { 'b' })
 vim.cmd.edit(root .. '/a.txt')
 local buf = api.nvim_get_current_buf()
 local compact
+dofile('tests/fixtures/adapter.lua')({
+  request = function(req, done)
+    local edits = {}
+    for i, t in ipairs(req.targets) do
+      edits[i] = { target = t.id, before = t.text, after = 'new\nline\ntext' }
+    end
+    done(nil, { edits = edits })
+  end,
+  compact = function(data, done)
+    compact = data
+    done()
+  end,
+})
 llmfe.setup({
   root = root,
-  provider = {
-    request = function(req, done)
-      local edits = {}
-      for i, t in ipairs(req.targets) do
-        edits[i] = { target = t.id, before = t.text, after = 'new\nline\ntext' }
-      end
-      done(nil, { edits = edits })
-    end,
-    compact = function(data, done)
-      compact = data
-      done()
-    end,
-  },
 })
 llmfe.edit('@*.txt improve')
 phase('review')
@@ -96,7 +94,7 @@ print('ok - a new ignore rule prevents retaining or compacting reconciled text')
 local sessions = require('llmfe.session')
 local reply
 local session = sessions.new({
-  provider = {
+  adapter = {
     request = function(_, cb) reply = cb end,
     compact = function(data, cb)
       compact = data

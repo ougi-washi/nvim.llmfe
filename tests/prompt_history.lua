@@ -21,13 +21,13 @@ local function start(path, persist)
     api, llmfe, calls = vim.api, require('llmfe'), {}
     vim.cmd.edit(path)
     source = api.nvim_get_current_win()
+    dofile('tests/fixtures/adapter.lua')({ request = function(req, done)
+      calls[#calls + 1] = req.prompt
+      local target = req.targets[1]
+      done(nil, { edits = { { target = target.id, before = target.text, after = 'revision_' .. #calls } } })
+    end })
     llmfe.setup({
       key = ',a', discovery = false, memory = { persist = persist },
-      provider = { request = function(req, done)
-        calls[#calls + 1] = req.prompt
-        local target = req.targets[1]
-        done(nil, { edits = { { target = target.id, before = target.text, after = 'revision_' .. #calls } } })
-      end },
     })
     return require('llmfe.journal').open(require('llmfe.scope').root(0, {}), 'prompts').path
   ]], path, persist)

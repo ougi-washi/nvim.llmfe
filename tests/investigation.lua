@@ -67,7 +67,8 @@ end
 local function answer(i, ...)
   submitted[i].done(nil, vim.json.encode({ edits = {}, queries = { ... } }), 'test-session')
 end
-llmfe.setup({ provider = provider, root = root })
+dofile('tests/fixtures/adapter.lua')(provider)
+llmfe.setup({ root = root })
 llmfe.edit(id())
 local tick = vim.b.changedtick
 local first = turn(1)
@@ -123,7 +124,7 @@ local record = vim.json.decode(table.concat(vim.fn.readfile(memory_path)))
 assert(record.version == 2 and #record.decisions == 1)
 assert(vim.json.encode(record.decisions[1].references):find(dependency, 1, true))
 assert(not vim.json.encode(record):find(alternate, 1, true))
-llmfe.setup({ provider = provider, root = root })
+llmfe.setup({ root = root })
 llmfe.edit(id())
 local restored = turn(7)
 assert(resumed == 'test-session')
@@ -133,7 +134,7 @@ assert(turn(8).results[1].items[1].text == updated, 'a new task can still reques
 vim.cmd('LLMFE!')
 record.version = 1
 vim.fn.writefile({ vim.json.encode(record) }, memory_path)
-llmfe.setup({ provider = provider, root = root })
+llmfe.setup({ root = root })
 llmfe.edit(id())
 assert(#turn(9).decisions == 0 and resumed == nil, 'unsupported record loaded')
 vim.cmd('LLMFEForget')

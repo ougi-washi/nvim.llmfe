@@ -1,6 +1,8 @@
 -- ACP has no protocol-wide switch for tools executed inside an agent.
 -- Only start an agent for which a deny-all launch policy is available.
 local process = require('llmfe.providers.process')
+local field = require('llmfe.providers.model_field')
+local fault = require('llmfe.providers.request_error')
 local Client, Server = {}, {}
 Client.__index, Server.__index = Client, Server
 
@@ -23,7 +25,7 @@ local function workspace(c)
 end
 
 local function command(c)
-  local args = vim.deepcopy(c.config.command or { 'gemini', '--acp' })
+  local args = require('llmfe.providers.command')('acp')
   if vim.fs.basename(args[1]) ~= 'gemini' or #args ~= 2 or args[2] ~= '--acp' then return nil, 'isolation' end
   local policy = vim.api.nvim_get_runtime_file('lua/llmfe/providers/gemini.toml', false)[1]
   if not policy or policy:find(',', 1, true) then return nil, 'policy' end
@@ -123,12 +125,13 @@ function Client:submit()
   local schema = req.schema and ('\n' .. vim.json.encode({ schema = req.schema })) or ''
   local text = req.system .. schema .. tag(self, self.id) .. req.prompt
   job.pieces = {}
+  process.activity(req, 'waiting', self.model or self.config.model or 'model response')
   self.server:rpc(
     self,
     'session/prompt',
     { sessionId = self.id, prompt = { { type = 'text', text = text } } },
     function(result, err)
-      if err or result.stopReason ~= 'end_turn' then return self:done('turn') end
+      if err or result.stopReason ~= 'end_turn' then return self:done(fault(err) or 'turn') end
       self:done(nil, table.concat(job.pieces))
     end
   )
@@ -136,7 +139,25 @@ end
 
 local function choose(c, info, resumed)
   local models = info.models
+  if c.job.req.catalog then
+    if type(models) ~= 'table' then return c:disconnect('models') end
+    local result = { models = {}, default = field(models.currentModelId) }
+    local known = false
+    for _, model in ipairs(models.availableModels or {}) do
+      local id = field(model.modelId)
+      if id then
+        if id == result.default then known = true end
+        result.models[#result.models + 1] = { id = id, name = field(model.name) or id, efforts = {} }
+      end
+    end
+    if result.default and not known then
+      table.insert(result.models, 1, { id = result.default, name = result.default, efforts = {} })
+    end
+    if #result.models == 0 then return c:disconnect('models') end
+    return c:done(nil, result)
+  end
   local wanted = c.config.model
+  c.model = wanted or models and field(models.currentModelId)
   if not resumed and (not wanted or models and models.currentModelId == wanted) then return c:submit() end
   if not models then return c:disconnect('model') end
   -- Gemini streams old assistant messages beyond the session/load reply.
@@ -149,7 +170,7 @@ local function choose(c, info, resumed)
   end
   if not known or type(wanted) ~= 'string' then return c:disconnect('model') end
   c.server:rpc(c, 'session/set_model', { sessionId = c.id, modelId = wanted }, function(_, err)
-    if err then return c:disconnect('model') end
+    if err then return c:disconnect(fault(err) or 'model') end
     c:submit()
   end)
 end
@@ -183,7 +204,7 @@ local function open(c, resume)
       sessions[resume] = false
       return open(c)
     end
-    if err then return c:disconnect('session') end
+    if err then return c:disconnect(fault(err) or 'session') end
     local id = info.sessionId or resume
     if
       type(id) ~= 'string'
@@ -201,6 +222,7 @@ end
 function Client:activate()
   if not self.job then return end
   self.job.waiting = nil
+  process.activity(self.job.req, 'checking', self.config.model or 'model')
   open(self, self.id)
 end
 
@@ -259,7 +281,7 @@ function Server:connect(c, argv)
     clientCapabilities = vim.empty_dict(),
   }, function(info, failure)
     if failure or info.protocolVersion ~= 1 or not info.agentInfo or info.agentInfo.name ~= 'gemini-cli' then
-      return self:close('isolation')
+      return self:close(fault(failure) or 'isolation')
     end
     self.can_load, self.ready = (info.agentCapabilities or {}).loadSession == true, true
     for _, client in ipairs(vim.tbl_keys(self.clients)) do
@@ -282,6 +304,7 @@ function Client:request(req, cb)
   if slot and slot.owner == self and self.cwd == slot.cwd then return self:activate() end
   local argv, err = command(self)
   if not argv then return self:done(err) end
+  if not server.ready then process.activity(req, 'starting', 'Gemini ACP') end
   if not server.proc then return server:connect(self, argv) end
   if not vim.deep_equal(server.argv, argv) then return self:done('isolation') end
   if server.ready then self:activate() end
@@ -305,6 +328,7 @@ local function adapter(server)
   function a.request(req, cb)
     if not pcall(c.request, c, req, cb) then c:disconnect('protocol') end
   end
+  function a.catalog(cb, notify) return process.catalog(c, a, cb, notify) end
   function a.cancel(id)
     if c.queued and c.queued.id == id then
       local next_job = c.queued

@@ -1,7 +1,8 @@
 local process = require('llmfe.providers.process')
+local models = require('llmfe.providers.codex_models')
+local field = require('llmfe.providers.model_field')
 local M = {}
 
--- These overrides apply even when the executable is supplied by the user.
 local disabled = {
   'shell_tool',
   'unified_exec',
@@ -15,8 +16,8 @@ local disabled = {
   'memories',
 }
 
-local function command(config)
-  local args = vim.deepcopy(config.command or { 'codex', 'app-server' })
+function M.command()
+  local args = require('llmfe.providers.command')('codex')
   vim.list_extend(args, {
     '--stdio',
     '-c',
@@ -61,23 +62,11 @@ local function overrides(cfg)
   return result
 end
 
--- Prefer explicit service tiers when both catalog fields are present.
-local function fast_tier(entry)
-  local tiers = entry.serviceTiers or {}
-  for _, tier in ipairs(tiers) do
-    if tier.id == 'priority' or tier.id == 'fast' then return tier.id end
-    if type(tier.id) == 'string' and tier.id ~= '' and (tier.name or ''):lower() == 'fast' then
-      return tier.id
-    end
-  end
-  if #tiers == 0 and vim.tbl_contains(entry.additionalSpeedTiers or {}, 'fast') then return 'priority' end
-end
-
 -- RPC IDs belong to the stdio connection. Notifications instead identify a
 -- thread; turn IDs and the editor's request IDs need only be unique locally.
 local function transport()
   local s = { clients = {}, threads = {} }
-  local proc, argv, waiting
+  local proc, waiting
   local serial, pending = 0, {}
 
   function s.starting(client) return waiting and waiting[client] end
@@ -108,7 +97,7 @@ local function transport()
 
   function s.disconnect(reason)
     if proc then proc:stop() end
-    proc, argv, waiting, pending, s.threads = nil, nil, nil, {}, {}
+    proc, waiting, pending, s.threads = nil, nil, {}, {}
     local clients = vim.tbl_keys(s.clients)
     for _, client in ipairs(clients) do
       client.reset(reason)
@@ -144,10 +133,8 @@ local function transport()
     return proc ~= nil
   end
 
-  function s.connect(client, config, cwd)
-    local args = command(config)
+  function s.connect(client, cwd)
     if proc then
-      if not vim.deep_equal(argv, args) then return client.reset('command') end
       if waiting then
         waiting[client] = true
         return
@@ -155,7 +142,7 @@ local function transport()
       return client.connected()
     end
     local child, err
-    child, err = process.spawn(args, {
+    child, err = process.spawn(M.command(), {
       cwd = cwd,
       on_message = function(msg)
         if child == proc and not pcall(receive, msg) then s.disconnect('protocol') end
@@ -168,7 +155,7 @@ local function transport()
       end,
     })
     if not child then return client.reset(err) end
-    proc, argv, waiting = child, args, { [client] = true }
+    proc, waiting = child, { [client] = true }
     s.rpc(nil, 'initialize', {
       clientInfo = { name = 'llmfe', title = 'llmfe', version = '0.1.0' },
     }, function(_, init_err)
@@ -191,7 +178,7 @@ end
 local function adapter(server)
   local a, client = {}, {}
   local config, cwd, session, desired, model, settings
-  local tier
+  local tier, provider
   local job, queued
 
   local function finish(err, output)
@@ -217,7 +204,7 @@ local function adapter(server)
     end
     if session and server.threads[session] == client then server.threads[session] = nil end
     if desired and server.threads[desired] == client then server.threads[desired] = nil end
-    session, settings, model, tier = nil, nil, nil, nil
+    session, settings, model, tier, provider = nil, nil, nil, nil, nil
   end
 
   function client.reset(reason)
@@ -269,12 +256,27 @@ local function adapter(server)
     end
   end
 
+  local function started(id)
+    job.turn = id
+    if job.cancelled then return interrupt() end
+    process.activity(job.request, 'waiting', 'model response')
+  end
+
   function client.event(method, p)
     if not job or not job.running or p.threadId ~= session then return end
     local turn = p.turn
     if method == 'turn/started' and not job.turn then
-      job.turn = turn.id
-      if job.cancelled then interrupt() end
+      started(turn.id)
+    elseif method == 'error' and job.turn and p.turnId == job.turn and not job.cancelled then
+      local reason = models.category(p.error)
+      if not p.willRetry then job.failure = reason end
+      process.activity(job.request, p.willRetry and 'retrying' or 'failed', reason or 'Codex')
+    elseif method == 'model/rerouted' and job.turn and p.turnId == job.turn and not job.cancelled then
+      process.activity(job.request, 'rerouted', field(p.toModel) or 'model')
+      if config.model and p.toModel ~= model then
+        interrupt()
+        return abandon('rerouted')
+      end
     elseif method == 'item/started' and job.turn and p.turnId == job.turn and job.streams then
       if p.item.type == 'agentMessage' and p.item.id then
         job.streams[p.item.id] = { kind = commentary(p.item.phase) }
@@ -287,7 +289,9 @@ local function adapter(server)
     elseif method == 'item/completed' and job.turn and p.turnId == job.turn then
       item(p.item)
     elseif method == 'turn/completed' and turn.id == job.turn then
-      if turn.status ~= 'completed' then return finish('turn') end
+      if turn.status ~= 'completed' then
+        return finish(models.category(turn.error) or job.failure or 'turn')
+      end
       local owner = job
       for _, value in ipairs(turn.items or {}) do
         item(value)
@@ -306,6 +310,7 @@ local function adapter(server)
     if job.cancelled then return finish('cancelled') end
     local req = job.request
     job.running = true
+    process.activity(req, 'sending', model or 'prompt')
     rpc('turn/start', {
       threadId = session,
       input = { { type = 'text', text = req.prompt } },
@@ -317,11 +322,10 @@ local function adapter(server)
       sandboxPolicy = { type = 'readOnly', networkAccess = false },
       approvalPolicy = 'never',
     }, function(result, err)
-      if err then return finish('turn') end
+      if err then return finish(models.category(err.data) or 'turn') end
       local id = result.turn.id
       if type(id) ~= 'string' or (job.turn and job.turn ~= id) then return client.reset('protocol') end
-      job.turn = id
-      if job.cancelled then interrupt() end
+      if not job.turn then started(id) end
     end)
   end
 
@@ -341,6 +345,7 @@ local function adapter(server)
       server.threads[desired] = client
       params.threadId, params.excludeTurns = desired, true
     end
+    process.activity(job.request, desired and 'resuming' or 'starting', 'thread')
     rpc(desired and 'thread/resume' or 'thread/start', params, function(result, err)
       if err then
         local reason = tostring(err.message):lower()
@@ -349,7 +354,7 @@ local function adapter(server)
           desired = nil
           return open_thread()
         end
-        return finish('session')
+        return finish(models.category(err.data) or 'session')
       end
       local id = result.thread.id
       if
@@ -365,6 +370,7 @@ local function adapter(server)
       end
       if model and result.model ~= model then return client.reset('model') end
       if tier and result.serviceTier ~= tier then return client.reset('fast') end
+      if config.source and result.modelProvider ~= provider then return client.reset('route') end
       server.threads[id] = client
       session, desired = id, id
       submit()
@@ -372,7 +378,9 @@ local function adapter(server)
   end
 
   local function choose_model(wanted, cursor)
-    rpc('model/list', { includeHidden = true, cursor = cursor }, function(result, err)
+    if not cursor then process.activity(job.request, 'checking', field(wanted) or 'default model') end
+    local params = { modelProvider = provider, includeHidden = true, cursor = cursor }
+    rpc('model/list', params, function(result, err)
       if err then return client.reset('models') end
       for _, entry in ipairs(result.data) do
         if (wanted and (entry.id == wanted or entry.model == wanted)) or (not wanted and entry.isDefault) then
@@ -384,14 +392,17 @@ local function adapter(server)
             if not match then return client.reset('effort') end
           end
           if config.fast then
-            tier = fast_tier(entry)
+            tier = models.fast_tier(entry)
             if not tier then return client.reset('fast') end
           end
           model = entry.model
           return open_thread()
         end
       end
-      if type(result.nextCursor) == 'string' and result.nextCursor ~= cursor then
+      if type(result.nextCursor) == 'string' and result.nextCursor ~= '' then
+        job.pages = job.pages or {}
+        if job.pages[result.nextCursor] then return client.reset('protocol') end
+        job.pages[result.nextCursor] = true
         return choose_model(wanted, result.nextCursor)
       end
       client.reset('model')
@@ -399,15 +410,28 @@ local function adapter(server)
   end
 
   function client.connected()
+    process.activity(job.request, 'checking', 'configuration')
     rpc('config/read', { cwd = cwd, excludeOrigins = true }, function(result, cfg_err)
       if cfg_err then return client.reset('isolation') end
       local cfg = result.config
       settings = overrides(cfg)
       if not settings then return client.reset('isolation') end
-      if config.model or config.effort or config.fast then
-        return choose_model(config.model or (type(cfg.model) == 'string' and cfg.model or nil))
+      local function ready()
+        if config.model or config.effort or config.fast then
+          return choose_model(config.model or (type(cfg.model) == 'string' and cfg.model or nil))
+        end
+        open_thread()
       end
-      open_thread()
+      if not config.source then return ready() end
+      provider = type(cfg.model_provider) == 'string' and cfg.model_provider or 'openai'
+      process.activity(job.request, 'checking', 'account')
+      rpc('account/read', { refreshToken = false }, function(account, problem)
+        if problem then return client.reset('account') end
+        local source = models.source(provider, account)
+        if not source then return client.reset('auth') end
+        if source ~= config.source then return client.reset('route') end
+        ready()
+      end)
     end)
   end
 
@@ -442,7 +466,8 @@ local function adapter(server)
     if settings then return open_thread() end
     cwd = cwd or process.workspace(config.root)
     if not cwd then return finish('workspace') end
-    server.connect(client, config, cwd)
+    process.activity(request, 'connecting', 'app-server')
+    server.connect(client, cwd)
   end
 
   function a.cancel(id)

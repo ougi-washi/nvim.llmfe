@@ -37,7 +37,8 @@ local provider = {
     pending[calls] = { raw = request.prompt, p = vim.json.decode(request.prompt), cb = cb }
   end,
 }
-llmfe.setup({ root = root, provider = provider, exclude = { private }, memory = { persist = false } })
+dofile('tests/fixtures/adapter.lua')(provider)
+llmfe.setup({ root = root, exclude = { private }, memory = { persist = false } })
 local function get(i)
   assert(
     vim.wait(3500, function() return pending[i] or llmfe.status().phase == 'error' end, 5),
@@ -120,7 +121,7 @@ local dirty_rules = vim.fn.bufadd(root .. '/.ignore')
 vim.fn.bufload(dirty_rules)
 api.nvim_buf_set_lines(dirty_rules, 0, -1, false, { main })
 for _, discovery in ipairs({ false, true }) do
-  llmfe.setup({ root = root, provider = provider, discovery = discovery, memory = { persist = false } })
+  llmfe.setup({ root = root, discovery = discovery, memory = { persist = false } })
   llmfe.edit(id())
   fail('excluded')
   assert(calls == i)

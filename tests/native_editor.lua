@@ -5,11 +5,8 @@ T.write('other.txt', { 'unchanged' })
 T.write('info.txt', { ('context'):rep(50000) })
 api.nvim_buf_set_lines(main, 1, 2, true, { 'y unsaved' })
 T.setup({
-  model = 'example',
-  effort = 'high',
-  fast = false,
   memory = { persist = true, instructions = 'Use small diffs', conventions = { 'No tabs' } },
-})
+}, { provider = 'codex', model = 'example', effort = 'high', fast = false })
 api.nvim_win_set_cursor(0, { 2, 0 })
 vim.cmd('2LLMFE #info.txt fix')
 local a = T.take()

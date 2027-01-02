@@ -5,13 +5,14 @@
   |llmfe-retry|    Failures, conflicts and rollback
   |llmfe-report|   Check results
   |llmfe-commands| Commands and Lua access
-  |llmfe-setup|    Provider and key settings
+  |llmfe-setup|    Model picker and key settings
 
 ==============================================================================
 Keys                                                             *llmfe-keys*
 
 Use <Leader>a in Normal or Visual mode. The default is \a.
-Examples use ,a for a comma leader.
+Examples use ,a for a comma leader. Choose a model with |:LLMFEModel|
+or let the first prompt open the picker.
 
   Cursor on                ,a opens
   Visual selection         New prompt for this selection
@@ -34,6 +35,7 @@ Requests ~
   Esc or q                 Return to the source
 
 Prompt ~
+  Tab                      Choose a model for a new request or retry
   Enter                    Send
   Ctrl-J or Shift-Enter    Insert a newline
   Ctrl-V                   Paste from the clipboard
@@ -152,6 +154,10 @@ Verification commands are off by default. See doc/verification.md.
 ==============================================================================
 Commands                                                     *llmfe-commands*
 
+:LLMFEModel                                                    *:LLMFEModel*
+    Choose a provider and model. Use Up / Down and Enter. Search with /.
+    Left goes back. Esc cancels. For Local, press u to change the URL.
+    Choose Codex speed and a reasoning level when available.
 :LLMFE                                                             *:LLMFE*
     Jump to the oldest waiting review or invoke LLMFE at the cursor.
 :[range]LLMFE {request}
@@ -185,9 +191,14 @@ Lua inspection ~
 ==============================================================================
 Setup                                                           *llmfe-setup*
 
-Codex is the default. This uses OpenCode and <Leader>e.
+Choose the model in |:LLMFEModel|. The prompt shows the selected route.
+Check OpenCode Go or API when names match. Switching updates drafts and
+new requests. Active tasks, reviews and refinements keep their model.
+Your choice persists across projects in stdpath("state")/llmfe/model.json.
+
+Use setup() for editor options. To change the key to <Leader>e:
 >lua
-    require("llmfe").setup({ provider = "opencode", key = "<leader>e" })
+    require("llmfe").setup({ key = "<leader>e" })
 <
 Native mode needs Linux user namespaces and /usr/bin/bwrap.
 Use discovery = false to turn off provider tools and automatic lookups.

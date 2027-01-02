@@ -64,8 +64,13 @@ function T.open(name, lines)
   return api.nvim_get_current_buf()
 end
 
-function T.setup(options)
-  local config = { root = T.root, command = { '/usr/bin/true' }, memory = { persist = false } }
+local isolate = require('llmfe.native_isolate')
+local runtime = isolate.runtime
+isolate.runtime = function(provider) return runtime(provider, '/usr/bin/true') end
+
+function T.setup(options, selection)
+  require('llmfe.model').load = function() return selection or { provider = 'codex', model = 'example' } end
+  local config = { root = T.root, memory = { persist = false } }
   llmfe.setup(vim.tbl_extend('force', config, options or {}))
 end
 

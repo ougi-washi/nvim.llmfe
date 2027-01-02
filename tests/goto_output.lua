@@ -23,8 +23,8 @@ exec([[
   function here() return api.nvim_get_current_buf() == source end
   function mapped() return fn.maparg('g', 'n', false, true).callback end
   function setup(key)
-    llmfe.setup({ root = root, discovery = false, memory = { persist = false }, key = key,
-      provider = { request = function(req) calls[req.instruction] = req end } })
+    dofile('tests/fixtures/adapter.lua')({ request = function(req) calls[req.instruction] = req end })
+    llmfe.setup({ root = root, discovery = false, memory = { persist = false }, key = key })
   end
   setup(',a')
   vim.keymap.set('n', 'gd', function() jumped = true end)

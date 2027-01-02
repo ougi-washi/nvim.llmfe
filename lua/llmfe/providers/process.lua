@@ -2,6 +2,30 @@
 -- contain several newline-delimited JSON messages.
 local M = {}
 
+function M.activity(req, action, detail)
+  if req and req.on_activity then pcall(req.on_activity, action, detail) end
+end
+
+function M.catalog(client, adapter, cb, notify)
+  if client.job or client.proc or client.id then
+    cb('busy')
+    return function() end
+  end
+  local req = { catalog = true }
+  if notify then
+    req.on_activity = function(action, detail)
+      notify({ kind = 'activity', action = action, detail = detail })
+    end
+  end
+  adapter.request(req, function(err, result)
+    adapter.stop()
+    cb(err, result)
+  end)
+  return function()
+    if client.job and client.job.req == req then client:disconnect('cancelled') end
+  end
+end
+
 -- Live text is advisory. Renderer failures must never abort a provider turn
 -- or disconnect other sessions sharing its transport.
 function M.output(req, text, kind)

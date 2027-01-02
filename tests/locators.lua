@@ -7,12 +7,12 @@ fn.writefile({ 'other', 'unrelated' }, root .. '/other')
 vim.cmd('set lines=24 columns=90 hidden laststatus=2 signcolumn=yes nowrap number termguicolors')
 vim.cmd.edit(root .. '/source')
 local source, win = api.nvim_get_current_buf(), api.nvim_get_current_win()
+dofile('tests/fixtures/adapter.lua')({ request = function(req, reply) pending[req.instruction] = reply end })
 llmfe.setup({
   root = root,
   key = ',a',
   discovery = false,
   memory = { persist = false },
-  provider = { request = function(req, reply) pending[req.instruction] = reply end },
 })
 
 local function feed(keys) api.nvim_feedkeys(vim.keycode(keys), 'mx', false) end

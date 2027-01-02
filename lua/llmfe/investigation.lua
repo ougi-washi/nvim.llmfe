@@ -81,6 +81,7 @@ end
 function Job:ask(stage, details)
   if self.finished then return end
   local r, ex, actor = self.report, self.ex, self.actor
+  if not r.model and self.config.model then r.model = require('llmfe.model').label(self.config, true) end
   local m = r.metrics
   m.rounds = m.rounds + 1
   local phase = { stage = stage }
@@ -119,6 +120,13 @@ function Job:ask(stage, details)
   req.lookup = batch and #batch.results > 0 and self.lookup_stage == stage and ex.lookup or nil
   local start, changed, streaming
   if self.activity then
+    req.on_activity = function(action, detail)
+      if streaming and not self.finished then
+        self.activity:native(fresh and 'reviewer' or self.activity.provider, {
+          action = action, detail = detail,
+        })
+      end
+    end
     local function output(text, kind)
       if streaming and not self.finished then self.activity:append(text, kind) end
     end

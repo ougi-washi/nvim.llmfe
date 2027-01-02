@@ -91,11 +91,11 @@ print('ok - hierarchical instructions, constraints, revisioned working and stage
 -- This path has no lexical overlap with the task and no ordinary excerpt.
 put(historical, { id(22) })
 local llmfe, turns = require('llmfe'), {}
+dofile('tests/fixtures/adapter.lua')({ request = function(req, done)
+  turns[#turns + 1] = { body = vim.json.decode(req.prompt), done = done }
+end })
 llmfe.setup({
   root = root, memory = { persist = false }, exclude = { excluded },
-  provider = { request = function(req, done)
-    turns[#turns + 1] = { body = vim.json.decode(req.prompt), done = done }
-  end },
 })
 local function turn(i)
   assert(vim.wait(5000, function() return turns[i] end, 5), vim.inspect(llmfe.status()))

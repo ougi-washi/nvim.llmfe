@@ -15,7 +15,8 @@ local fake = {
     cb(nil, { edits = { { target = t.id, before = t.text, after = 'renamed' } } })
   end,
 }
-llmfe.setup({ provider = fake, discovery = false, memory = { persist = false } })
+dofile('tests/fixtures/adapter.lua')(fake)
+llmfe.setup({ discovery = false, memory = { persist = false } })
 local before = vim.fn.undotree().seq_cur
 feed('gg0f(lve,arename<CR>')
 phase('error')
@@ -39,13 +40,13 @@ print('ok - visual retry without reselection, changed source invalidates retry')
 -- persistent failure marker is at the top. Either line can retry it.
 local attempts = {}
 api.nvim_buf_set_lines(0, 0, -1, true, { 'before', 'first', 'second', 'after' })
+dofile('tests/fixtures/adapter.lua')({
+  request = function(req, cb)
+    attempts[#attempts + 1] = req
+    cb('offline')
+  end,
+})
 llmfe.setup({
-  provider = {
-    request = function(req, cb)
-      attempts[#attempts + 1] = req
-      cb('offline')
-    end,
-  },
   discovery = false,
   memory = { persist = false },
 })

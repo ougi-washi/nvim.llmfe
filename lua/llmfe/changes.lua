@@ -4,10 +4,10 @@ local api = vim.api
 local range = require('llmfe.range')
 local M = {}
 
-local fields = { 'origin', 'plan', 'hunks', 'decisions', 'applied', 'ns', 'order', 'inspection', 'final_id' }
+local fields = { 'origin', 'plan', 'hunks', 'decisions', 'applied', 'ns', 'order', 'inspection', 'final_id', 'effective' }
 
 local function retain(edit)
-  local saved = {}
+  local saved = { config = edit.config }
   for _, field in ipairs(fields) do saved[field] = edit[field] end
   saved.hunks = saved.hunks or {}
   saved.origin.text = nil
@@ -157,6 +157,7 @@ function M.select(workspace, row)
     if workspace.reviews[group.order] ~= group then return nil, 'stale' end
     edit = workspace:available()
     edit:reset()
+    edit:bind(group.config)
     workspace.reviews[group.order] = nil
     for _, field in ipairs(fields) do edit[field] = group[field] end
     edit.reopened = true

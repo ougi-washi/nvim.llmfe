@@ -39,7 +39,8 @@ local function adapter()
   }
 end
 vim.g.mapleader = ','
-llmfe.setup({ discovery = false, memory = { persist = false }, provider = adapter() })
+dofile('tests/fixtures/adapter.lua')(adapter())
+llmfe.setup({ discovery = false, memory = { persist = false } })
 
 local source = open('here/source', 1)
 feed(',aalpha<CR>')

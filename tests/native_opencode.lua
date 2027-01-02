@@ -39,10 +39,14 @@ local function take(path, method)
 end
 
 local function run(client, session)
-  local turn = { events = {}, calls = 0 }
+  local turn = { events = {}, startup = {}, calls = 0 }
   turn.cancel = client:run(
     { prompt = 'exact request', session_id = session },
-    function(event) turn.events[#turn.events + 1] = event end,
+    function(event)
+      local events = turn.started and turn.events or turn.startup
+      events[#events + 1] = event
+      if event.action == 'waiting' and event.detail == 'model response' then turn.started = true end
+    end,
     function(err, answer)
       turn.calls, turn.err, turn.answer = turn.calls + 1, err, answer
     end
@@ -73,8 +77,14 @@ await(function() return #children == 2 end)
 local child = children[2]
 child.opts.on_message({ url = url })
 take('info').reply(nil, { version = '2.6.4' })
+local default = { providerID = 'opencode-go', id = 'flash', name = 'Flash', variants = { { id = 'high' } } }
+local function ready()
+  take('plugin').reply(nil, { location = { directory = root }, data = { { id = 'builtin' } } })
+  take('model/default').reply(nil, { data = default })
+end
+ready()
 local create = take('session', 'POST')
-assert(not create.body.permissions and not create.body.model)
+assert(not create.body.permissions and create.body.model.providerID == 'opencode-go')
 local session = vim.tbl_extend('force', create.body, { id = 'root' })
 create.reply(nil, { data = session })
 local stream = take('event')
@@ -86,6 +96,10 @@ end
 event('server.connected')
 local prompt = take('session/root/prompt', 'POST')
 assert(vim.deep_equal(prompt.body, { text = 'exact request' }))
+assert(vim.iter(main.startup):any(function(event)
+  return event.kind == 'model' and event.model == 'opencode-go/flash' and event.source == 'OpenCode Go'
+end))
+assert(vim.iter(main.startup):any(function(event) return event.action == 'waiting' end))
 event('session.inbox.delivered', 'root', { inboxID = 'previous' })
 event('session.step.started', 'root', { assistantMessageID = 'old' })
 event('session.text.delta', 'root', { assistantMessageID = 'old', delta = 'stale' })
@@ -98,7 +112,7 @@ event('session.text.delta', 'root', { assistantMessageID = 'answer', delta = 'ok
 assert(#main.events == 0)
 prompt.reply(nil, { data = { id = 'message', sessionID = 'root' } })
 local wait = take('experimental/session/root/wait', 'POST')
-assert(#main.events == 1 and main.events[1].text == 'ok')
+assert(main.started and #main.events == 1 and main.events[1].text == 'ok', vim.inspect(main.events))
 
 -- Nested agents can ask questions or request approval. They cannot stream
 -- private reasoning, raw tool output or a replacement parent answer.
@@ -192,6 +206,7 @@ local resumed = run(adapter, 'missing')
 await(function() return #children == 3 end)
 children[3].opts.on_message({ url = url })
 take('info').reply(nil, { version = '2.6.4' })
+ready()
 take('session/missing').reply('http_404', nil, 404)
 take('session', 'POST').reply(nil, { data = session })
 stream = take('event')
@@ -216,7 +231,6 @@ local effort = run(native.new({ root = root, wrap = wrap, effort = 'high' }))
 await(function() return #children == 5 end)
 children[5].opts.on_message({ url = url })
 take('info').reply(nil, { version = '2.6.4' })
-take('model/default').reply(nil, { data = vim.NIL })
 take('plugin').reply(nil, { location = { directory = root }, data = { { id = 'builtin' } } })
 take('model/default').reply(
   nil,
@@ -226,3 +240,112 @@ local resolved = take('session', 'POST')
 assert(resolved.body.model.id == 'chosen' and resolved.body.model.variant == 'high')
 effort.cancel()
 print('ok - native OpenCode isolation, approvals, public output, pagination, cancellation')
+
+local function discover()
+  local client = native.new(config)
+  local result = { calls = 0, activity = {} }
+  local count = #children
+  result.cancel = client:catalog(function(err, list)
+    result.err, result.list, result.calls = err, list, result.calls + 1
+  end, function(event) result.activity[event.action] = event.detail end)
+  await(function() return #children > count end)
+  result.child = children[#children]
+  result.child.opts.on_message({ url = url })
+  take('info').reply(nil, { version = '2.6.4' })
+  return result
+end
+local loaded = discover()
+take('plugin').reply(nil, { location = { directory = root }, data = {} })
+assert(loaded.activity.starting and loaded.activity.waiting == 'OpenCode plugins')
+take('plugin').reply(nil, { location = { directory = root }, data = { { id = 'builtin' } } })
+take('provider').reply(nil, { data = {
+  { id = 'opencode', name = 'OpenCode', headers = { token = 'hidden' } },
+  { id = 'opencode-go', name = 'OpenCode Go' },
+  { id = 'custom', name = 'My gateway' },
+  { id = 'inactive', activation = 'disabled' },
+} })
+take('model').reply(nil, {
+  data = {
+    { providerID = 'opencode', id = 'flash', name = 'Flash', settings = { secret = 'hidden' } },
+    { providerID = 'opencode-go', id = 'old', enabled = false },
+    { providerID = 'inactive', id = 'off' },
+  },
+  cursor = { next = 'page2' },
+})
+take('model?cursor=page2').reply(nil, {
+  data = { default, default, { providerID = 'custom', id = 'org/flash', name = 'Flash' } },
+})
+take('model/default').reply(nil, { data = default })
+assert(loaded.calls == 1 and not loaded.err and loaded.child.stopped, vim.inspect(loaded))
+assert(loaded.list.default == 'opencode-go/flash' and #loaded.list.models == 3)
+assert(loaded.list.models[1].source == 'OpenCode API' and loaded.list.models[1].id == 'opencode/flash')
+assert(loaded.list.models[2].source == 'OpenCode Go' and loaded.list.models[2].efforts[1] == 'high')
+assert(loaded.list.models[3].source == 'My gateway' and loaded.list.models[3].id == 'custom/org/flash')
+assert(not vim.inspect(loaded.list):find('hidden', 1, true))
+assert(#requests == 0)
+local aborted = discover()
+local stale = take('plugin')
+aborted.cancel()
+stale.reply(nil, { data = { { id = 'builtin' } } })
+assert(aborted.err == 'cancelled' and aborted.calls == 1 and aborted.child.stopped and #requests == 0)
+local failed = discover()
+take('plugin').reply('connect')
+assert(failed.err == 'connect' and failed.calls == 1 and failed.child.stopped)
+local pending_activation = discover()
+take('plugin').reply(nil, { location = { directory = root }, data = {} })
+pending_activation.cancel()
+vim.wait(120)
+assert(pending_activation.err == 'cancelled' and pending_activation.child.stopped and #requests == 0)
+print('ok - OpenCode catalog routes, variants, disabled models, startup and cancellation')
+
+local function admitted()
+  local count = #children
+  local turn = run(native.new({ root = root, wrap = wrap, model = 'opencode-go/flash', effort = 'high' }))
+  await(function() return #children > count end)
+  children[#children].opts.on_message({ url = url })
+  take('info').reply(nil, { version = '2.6.4' })
+  take('model').reply(nil, { data = {
+    { id = 'flash', providerID = 'opencode' },
+    default,
+  } })
+  local opened = take('session', 'POST')
+  assert(opened.body.model.providerID == 'opencode-go' and opened.body.model.variant == 'high')
+  opened.reply(nil, { data = vim.tbl_extend('force', opened.body, { id = 'root' }) })
+  stream = take('event')
+  event('server.connected')
+  take('session/root/prompt', 'POST').reply(nil, { data = { id = 'request', sessionID = 'root' } })
+  event('session.inbox.delivered', 'root', { inboxID = 'request' })
+  return turn, take('experimental/session/root/wait', 'POST')
+end
+
+local mismatch, pending = admitted()
+event('session.step.started', 'root', {
+  assistantMessageID = 'response',
+  model = { id = 'flash', providerID = 'opencode', variant = 'high' },
+})
+assert(mismatch.err == 'model' and pending.cancelled and stream.cancelled)
+assert(mismatch.events[1].source == 'OpenCode API')
+local function finish_messages(complete, messages)
+  complete.reply()
+  take(jobs).reply(nil, { data = {} })
+  take('session/active').reply(nil, { data = {} })
+  take('session/root/message?order=desc').reply(nil, { data = messages })
+end
+local changed, complete = admitted()
+finish_messages(complete, {
+  {
+    type = 'assistant', id = 'response', model = { id = 'flash', providerID = 'opencode' },
+    content = { { type = 'text', text = 'unexpected' } },
+  },
+  { type = 'user', id = 'request' },
+})
+assert(changed.err == 'model' and changed.answer.text == '' and stream.cancelled)
+assert(#changed.events == 1 and changed.events[1].source == 'OpenCode API')
+local lost, finished = admitted()
+event('session.retry.scheduled', 'root', { error = { type = 'provider.transport', message = 'hidden' } })
+assert(lost.events[1].action == 'retrying' and lost.events[1].detail == 'connection failed')
+finish_messages(finished, {
+  { type = 'idle', outcome = 'failed', error = { status = 401, response = 'hidden' } },
+})
+assert(lost.err == 'http_401' and not vim.inspect(lost.events):find('hidden', 1, true))
+print('ok - OpenCode actual model, transport retries and auth failures without diagnostics')

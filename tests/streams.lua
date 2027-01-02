@@ -1,6 +1,8 @@
 local root = vim.fn.tempname()
 vim.fn.mkdir(root, 'p')
 vim.env.XDG_STATE_HOME = root .. '/private state'
+assert(vim.uv.fs_symlink(vim.fn.exepath('python3'), root .. '/python3'))
+vim.env.PATH = root
 vim.env.NVIM, vim.env.NVIM_LISTEN_ADDRESS = 'editor', 'legacy-editor'
 local process = require('llmfe.providers.process')
 local spawn = process.spawn
@@ -27,16 +29,11 @@ for _, kind in ipairs({ 'pi', 'claude', 'acp' }) do
     root = root,
     provider = kind,
     model = model,
-    command = { cmd },
     memory = {
       persist = true,
     },
   }
-  if kind ~= 'acp' then
-    config.effort = 'low'
-  else
-    config.command[2] = '--acp'
-  end
+  if kind ~= 'acp' then config.effort = 'low' end
   a.start(config)
   local function run(i, prompt)
     local finished, err, result, sid
@@ -98,9 +95,11 @@ for _, kind in ipairs({ 'pi', 'claude', 'acp' }) do
   if kind ~= 'acp' then assert(not vim.uv.fs_lstat(prompt_path)) end
   if kind ~= 'acp' then
     local broken = require('llmfe.providers.' .. kind).new()
-    broken.start({ root = root, command = { root .. '/missing-command' } })
+    broken.start({ root = root })
     local issue
+    vim.env.PATH = root .. '/missing'
     broken.request({ id = 5, system = system, schema = {}, prompt = '{}' }, function(err) issue = err end)
+    vim.env.PATH = root
     assert(issue == 'spawn' and not vim.uv.fs_lstat(prompt_path), tostring(issue))
     broken.stop()
   end

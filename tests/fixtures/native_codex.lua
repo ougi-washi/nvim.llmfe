@@ -1,3 +1,4 @@
+vim.env.PATH = vim.fs.dirname(vim.env.PROVIDER) .. ':' .. vim.env.PATH
 local module = require('llmfe.providers.native_codex')
 local workspace = require('llmfe.native_workspace')
 local ws, failed
@@ -13,7 +14,6 @@ assert(ws, failed)
 local function adapter(readonly)
   return module.new({
     root = ws.root,
-    command = { vim.env.PROVIDER, 'app-server' },
     readonly = readonly,
     effort = readonly and 'high' or nil,
     fast = readonly and true or nil,
@@ -58,7 +58,21 @@ if vim.env.MISSING_CODE_MODE_HOST then
   assert(vim.wait(5000, function() return not vim.uv.fs_stat(ws.private) end))
   return
 end
+local catalog = adapter(true)
+local got
+catalog:catalog(function(err, result) got = { err = err, result = result } end)
+assert(vim.wait(5000, function() return got end))
+assert(not got.err and got.result.source == 'fixture', vim.inspect(got))
+assert(got.result.default == 'gpt-6.3-astra' and got.result.effort == 'low')
+assert(vim.iter(got.result.models):any(function(model)
+  return model.id == got.result.default and model.fast and vim.tbl_contains(model.efforts, 'high')
+end))
+catalog:close()
 local id, events = run(edit, 'Inspect')
+assert(vim.iter(events):any(function(event)
+  return event.kind == 'model' and event.model == got.result.default and event.source == 'fixture'
+    and event.effort == 'low'
+end))
 assert(vim.iter(events):any(function(e) return e.kind == 'permission' end))
 assert(seen(events, 'reading', nil, 'example.txt'))
 assert(seen(events, 'editing', nil, 'example.txt'))
@@ -94,6 +108,9 @@ assert(patch, failed)
 local reviewer = adapter(true)
 local review_id, review = run(reviewer, 'Test review ' .. patch)
 assert(review_id and review_id ~= id)
+assert(vim.iter(review):any(function(event)
+  return event.kind == 'model' and event.source == 'fixture' and event.effort == 'high' and event.fast
+end))
 assert(seen(review, 'running'), vim.inspect(review))
 reviewer:close()
 assert(not stopped)
@@ -110,9 +127,8 @@ local llmfe = require('llmfe')
 local path = vim.fn.getcwd() .. '/live.lua'
 vim.cmd.edit(path)
 vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'return 42' })
+assert(require('llmfe.model').save({ provider = 'codex', model = 'gpt-6.3-astra', source = 'fixture' }))
 llmfe.setup({
-  provider = 'codex',
-  command = vim.fn.exepath('codex') ~= vim.env.PROVIDER and { vim.env.PROVIDER, 'app-server' } or nil,
   root = vim.fn.getcwd(),
   memory = { persist = false },
 })

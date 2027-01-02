@@ -35,7 +35,8 @@ end
 for i, instructions in ipairs({ rules, list }) do
   task = 'revise value ' .. i
   previous, expected = expected, type(instructions) == 'string' and instructions or table.concat(instructions, '\n')
-  llmfe.setup({ root = root, provider = adapter(), memory = { instructions = instructions },
+  dofile('tests/fixtures/adapter.lua')(adapter())
+  llmfe.setup({ root = root, memory = { instructions = instructions },
     review = { independent = 'required' } })
   api.nvim_feedkeys(vim.keycode(',a' .. task .. '<CR>'), 'mx', false)
   turn('generate', { edits = {}, queries = { { op = 'read', path = 'help.txt' } } })

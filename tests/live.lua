@@ -14,13 +14,13 @@ vim.fn.writefile({ three }, root .. '/' .. two)
 vim.cmd.edit(root .. '/' .. main)
 local provider = assert(vim.env.LLMFE_LIVE_PROVIDER)
 local url = assert(vim.env.LLMFE_LIVE_URL)
+require('llmfe.model').load = function()
+  return { provider = provider, url = url, model = provider == 'pi' and 'inline/example' or nil }
+end
 llmfe.setup({
   key = false,
   root = root,
-  url = url,
-  provider = provider,
   memory = { persist = true, compact = 'after_review' },
-  model = provider == 'pi' and 'inline/example' or nil,
 })
 local function run(path, expected)
   local tick = vim.b.changedtick

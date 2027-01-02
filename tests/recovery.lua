@@ -13,7 +13,7 @@ local adapter = {
   stop = function() stopped = true end,
 }
 local session = sessions.new({
-  provider = adapter,
+  adapter = adapter,
   memory = { persist = false, compact = 'after_review' },
 })
 local defer = vim.defer_fn
@@ -38,19 +38,18 @@ print('ok - pending request and compaction can be cancelled, late replies ignore
 -- Neither child acknowledges initialization or cancellation. A subsequent
 -- request must launch a replacement even when queued during the interrupt.
 local adapters, interrupted, recovered = {}, {}, {}
+package.loaded['llmfe.providers.command'] = function(provider)
+  return {
+    'python3', '-I', '-c',
+    'import os,sys,time; path=sys.argv[1]; first=not os.path.exists(path); '
+      .. 'open(path,"a").write("start\\n"); time.sleep(10 if first else 0)',
+    dir .. '/' .. provider,
+  }
+end
 for _, provider in ipairs({ 'codex', 'opencode' }) do
-  local file = dir .. '/' .. provider
   local a = require('llmfe.providers.' .. provider).new()
   adapters[provider] = a
-  a.start({
-    root = dir,
-    command = {
-      'python3', '-I', '-c',
-      'import os,sys,time; path=sys.argv[1]; first=not os.path.exists(path); '
-        .. 'open(path,"a").write("start\\n"); time.sleep(10 if first else 0)',
-      file,
-    },
-  })
+  a.start({ root = dir })
   a.request({ id = 1 }, function(reason) interrupted[provider] = reason end)
 end
 assert(vim.wait(2000, function()

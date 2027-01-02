@@ -1,8 +1,8 @@
 local llmfe, api, fn = require('llmfe'), vim.api, vim.fn
 local replies = {}
+dofile('tests/fixtures/adapter.lua')({ request = function(req, cb) replies[req.instruction] = cb end })
 local config = {
   key = ',a',
-  provider = { request = function(req, cb) replies[req.instruction] = cb end },
   discovery = false,
   memory = { persist = false },
 }

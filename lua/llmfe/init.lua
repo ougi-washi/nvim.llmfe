@@ -1,8 +1,8 @@
-local M = {}
+local model = require('llmfe.model')
+local M = { register = model.register }
 local editor, mapping, callback
 
 local defaults = {
-  provider = 'codex',
   key = '<leader>a',
   exclude = { '**/vendor/**', '**/generated/**', '**/.env*' },
   discovery = true,
@@ -11,8 +11,7 @@ local defaults = {
   memory = { persist = true, compact = 'after_review', instructions = {}, conventions = {} },
 }
 
-local optional = { model = true, effort = true, fast = true, root = true, url = true,
-  command = true, providers = true, semantic = true }
+local optional = { root = true, semantic = true }
 
 local function configure(options)
   local function check(name, condition)
@@ -34,16 +33,9 @@ local function configure(options)
     end
     opts[name] = vim.tbl_extend('force', defaults[name], opts[name])
   end
-  for _, name in ipairs({ 'model', 'effort', 'url' }) do
-    check(name, opts[name] == nil or type(opts[name]) == 'string' and opts[name] ~= '')
-  end
   check('key', opts.key == false or type(opts.key) == 'string')
-  check('provider', type(opts.provider) == 'table' or type(opts.provider) == 'string' and opts.provider ~= '')
-  check('providers', opts.providers == nil or type(opts.providers) == 'table')
   check('root', opts.root == nil or type(opts.root) == 'function' or type(opts.root) == 'string' and opts.root ~= '')
   check('discovery', type(opts.discovery) == 'boolean')
-  check('fast', opts.fast == nil or type(opts.fast) == 'boolean')
-  check('command', opts.command == nil or strings(opts.command) and #opts.command > 0)
   check('exclude', strings(opts.exclude))
   check('memory.persist', type(opts.memory.persist) == 'boolean')
   check('memory.compact', opts.memory.compact == false or opts.memory.compact == 'after_review')
@@ -75,7 +67,6 @@ function M.setup(options)
   end
   local key = opts.key and opts.key:gsub('<[Ll]eader>', function() return vim.g.mapleader or '\\' end)
   opts.key_hint = key or ':LLMFE'
-  editor = require('llmfe.workspace').new(opts)
   if key and key ~= '' and vim.fn.mapcheck(key, 'n') == '' and vim.fn.mapcheck(key, 'x') == '' then
     mapping = key
     callback = function() editor:invoke(nil, nil, 'key') end
@@ -83,6 +74,10 @@ function M.setup(options)
   else
     opts.key_hint = ':LLMFE'
   end
+  editor = require('llmfe.workspace').new(opts)
+  vim.api.nvim_create_user_command('LLMFEModel', function()
+    editor:choose_model()
+  end, { desc = 'Choose provider, model, speed and reasoning' })
   -- Ex passes the same line numbers for '<,'> and an explicit numeric
   -- range. Inspect the command before its visual marks are lost.
   local visual
@@ -135,6 +130,7 @@ function M.report()
   local live = edit.origin and edit.origin.root == root
   local failed = edit.outcome and edit.outcome.root == root and edit.outcome.report
   local result = vim.deepcopy(live and edit:report_for(h) or failed or editor.inspections[root] or {})
+  if live and edit.activity then result.activity = edit.activity:visible() end
   -- Tab previews a version without changing the live buffer. Checks of
   -- the visible text cannot certify the version being compared.
   if live and h and edit.plan.native and (h.visible ~= h.variant or edit.stale) and result.verification then
@@ -179,10 +175,18 @@ function M.status()
   for _, item in ipairs(editor.edits) do
     if item.phase == 'generating' or item.run then running = running + 1 end
     if item.phase == 'review' or item.phase == 'paused' then ready = ready + 1 end
-    if item.session.compacting then compacting = true end
   end
+  for session in pairs(editor.sessions) do if session.compacting then compacting = true break end end
+  local selected = edit.phase == 'idle' and editor.config
+    or edit.phase == 'error' and edit.outcome and edit.outcome.selection
+    or edit.effective or edit.config
   return {
     phase = edit.phase,
+    provider = selected.provider,
+    model = selected.model,
+    effort = selected.effort,
+    fast = selected.fast,
+    source = selected.source,
     running = running,
     ready = ready,
     checking = vim.tbl_count(editor.checks),
@@ -200,7 +204,8 @@ function M.status()
     variants = h and #h.variants,
     stale = edit.stale,
     error = edit.issue,
-    warning = editor.failure and editor.failure.reason or edit.session.warning or editor.group.primary.warning,
+    warning = editor.failure and editor.failure.reason or editor.model_warning
+      or edit.session.warning or editor.group.primary.warning,
     compacting = compacting,
     stage = edit.inspection and edit.inspection.stage,
     approval = edit.approval ~= nil,

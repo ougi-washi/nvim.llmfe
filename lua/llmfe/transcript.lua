@@ -125,8 +125,10 @@ function Log:public(text)
   self.deltas[#self.deltas + 1] = text
 end
 
-function Log:event(prefix, text)
+function Log:event(prefix, text, progress)
   if self.closed then return end
+  if progress and progress == self.progress then table.remove(self.record.lines) end
+  self.progress = progress
   if self.deltas then
     add(self.record.lines, '  ', table.concat(self.deltas))
     self.deltas = nil

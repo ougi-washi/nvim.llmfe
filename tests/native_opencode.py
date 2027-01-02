@@ -74,6 +74,8 @@ class Model(BaseHTTPRequestHandler):
             return self.send_error(404)
         data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.server.calls.append(data)
+        if data["messages"][-1]["content"] == "Refused":
+            return self.send_error(401, "private response")
         index = len(self.server.calls)
         text, tool = answer(data["messages"])
         delta = {"role": "assistant", "content": text}

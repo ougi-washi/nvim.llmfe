@@ -3,8 +3,7 @@
 local uv = vim.uv
 local M = {}
 
-local function prepare(opts)
-  local url = opts.url
+function M.loopback(url)
   if type(url) ~= 'string' or url:find('[%c%s#]') then return nil, 'url' end
   local authority, path = url:match('^http://([^/]+)(.*)$')
   if not authority then return nil, 'url' end
@@ -13,6 +12,13 @@ local function prepare(opts)
   if host == 'localhost' then host = '127.0.0.1' end
   if host == '[::1]' then host = '::1' end
   if (host ~= '127.0.0.1' and host ~= '::1') or port < 1 or port > 65535 then return nil, 'url' end
+  return { host = host, port = port, authority = authority, path = path }
+end
+
+local function prepare(opts)
+  local endpoint, err = M.loopback(opts.url)
+  if not endpoint then return nil, err end
+  local host, port, authority, path = endpoint.host, endpoint.port, endpoint.authority, endpoint.path
   local method = opts.method or 'POST'
   if not method:match('^[A-Z]+$') then return nil, 'method' end
   local body = ''

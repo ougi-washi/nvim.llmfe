@@ -1,23 +1,24 @@
 # Lua adapters
 
-Load this offline example in a test session. Select a word and type
+Load this offline example and choose **upper** in `:LLMFEModel`. Select a word and type
 `:LLMFE uppercase`. Neovim adds the visual range. Enter applies, Backspace rejects.
 
 ```lua
-require("llmfe").setup({
-  discovery = false,
-  memory = { persist = false },
-  provider = {
-    request = function(req, done)
-      if req.instruction ~= "uppercase" then return done("unsupported") end
-      local t = req.targets[1]
-      done(nil, { edits = {
-        { target = t.id, before = t.text, after = t.text:upper() },
-      } })
-    end,
-  },
+local llmfe = require("llmfe")
+llmfe.register("upper", {
+  request = function(req, done)
+    if req.instruction ~= "uppercase" then return done("unsupported") end
+    local t = req.targets[1]
+    done(nil, { edits = {
+      { target = t.id, before = t.text, after = t.text:upper() },
+    } })
+  end,
 })
+llmfe.setup({ discovery = false, memory = { persist = false } })
 ```
+
+Register before setup on every startup so LLMFE can resolve the saved choice.
+Each name identifies a ready-to-use adapter. Built-in names are reserved.
 
 Use trusted Lua. Adapters run in Neovim. Disable writes, shell access and model tools.
 

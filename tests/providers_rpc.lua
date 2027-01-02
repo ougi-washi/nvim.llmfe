@@ -47,11 +47,15 @@ print('ok - NDJSON split UTF-8, framing failure + shutdown')
 
 local function adapter(name, opts)
   opts = opts or {}
+  package.loaded['llmfe.providers.command'] = function(provider)
+    assert(provider == name)
+    return command(provider, opts.arg)
+  end
   local a = require('llmfe.providers.' .. name).new()
   local settings = {
     root = tmp .. '/project',
-    command = command(name, opts.arg),
-    model = opts.model or 'fixture',
+    model = opts.model or (name == 'opencode' and 'test/fixture' or 'fixture'),
+    source = opts.source,
     effort = opts.effort or 'high',
     fast = opts.fast,
   }
@@ -110,6 +114,18 @@ end
 cancel_and_compact(c)
 cancel_and_replace(c)
 c:stop()
+c = adapter('codex', { source = 'API' })
+local actions = {}
+local limited = await(function(cb)
+  local query = req(1, 'rate-limit')
+  query.on_activity = function(action, detail) actions[action] = detail end
+  c.request(query, cb)
+end)
+assert(limited == 'http_429' and actions.retrying == 'http_429', vim.inspect({ limited, actions }))
+assert(actions.connecting and actions.checking and actions.starting and actions.sending and actions.waiting)
+assert(not vim.inspect(actions):find('private', 1, true))
+c.stop()
+check_error('codex', { source = 'ChatGPT Go' }, 'route')
 c = adapter('codex', { id = 'codex-test' })
 local message, commentary
 local err, answer = await(function(cb)
@@ -124,6 +140,9 @@ assert(message == answer and commentary == 'ignore')
 assert(run(c, 2, 'approval') == 'permission')
 c:stop()
 check_error('codex', { model = 'unknown' }, 'model')
+local rerouted = adapter('codex')
+assert(run(rerouted, 1, 'reroute') == 'rerouted')
+rerouted.stop()
 check_error('codex', { effort = 'unknown' }, 'effort')
 check_error('codex', { arg = 'unsafe' }, 'isolation')
 for _, mode in ipairs({ 'agents-enabled', 'agents-missing', 'agents-v2' }) do
@@ -237,7 +256,8 @@ assert(vim.wait(500, function() return reason end, 5) and reason == 'cancelled')
 print('ok - pending HTTP body is cancellable without a deadline')
 
 local sessions, replies, prompts, interrupts, compactions = {}, {}, 0, 0, 0
-local catalog_reads = 0
+local catalog_reads, subscriptions = 0, 0
+local unavailable
 local cwd = assert(process.workspace(tmp .. '/project'))
 local function reply(result)
   if not result then return { 'HTTP/1.1 204 No Content\r\n\r\n' } end
@@ -249,7 +269,7 @@ do
   model.start({ url = url })
   local scenario, pieces
   local function event(delta, reason)
-    return 'data: ' .. vim.json.encode({ choices = { {
+    return 'data: ' .. vim.json.encode({ model = scenario == 'reroute' and 'wrong' or 'test', choices = { {
       index = 0, delta = delta, finish_reason = reason or vim.NIL,
     } } }) .. '\r\n\r\n'
   end
@@ -258,8 +278,9 @@ do
     local payload = vim.json.decode(raw:match('\r\n\r\n(.*)$'))
     assert(payload.stream == true)
     assert(payload.messages[1].role == 'system' and payload.messages[1].content == 'json')
-    if scenario == 'json' then
-      return reply({ choices = { { finish_reason = 'stop', message = { content = 'answer' } } } })
+    if scenario == 'json' or scenario == 'wrong-json' then
+      return reply({ model = scenario == 'wrong-json' and 'wrong' or nil,
+        choices = { { finish_reason = 'stop', message = { content = 'answer' } } } })
     end
     local data = ': heartbeat\r\n\r\n' .. event({ reasoning_content = 'private' }) .. event({ content = 'λ' })
     if scenario == 'large' then
@@ -299,6 +320,8 @@ do
     assert(not err and answer == 'λ好' and text == answer, vim.inspect({ err, answer, text }))
   end
   assert(stream('tool') == 'permission')
+  assert(stream('reroute') == 'rerouted' and #pieces == 0)
+  assert(stream('wrong-json') == 'rerouted' and #pieces == 0)
   assert(stream('malformed') == 'json')
   assert(stream('partial') == 'turn')
   assert(stream('length') == 'turn')
@@ -317,7 +340,12 @@ mock = function(raw)
   local bytes = raw:match('\r\n\r\n(.*)$')
   local p = #bytes > 0 and vim.json.decode(bytes) or {}
   if path == 'info' then return reply({ version = '2.6.4' }) end
+  if path == 'event' then
+    subscriptions = subscriptions + 1
+    return {}
+  end
   if path == 'model' then
+    if unavailable then return reply({ data = {} }) end
     catalog_reads = catalog_reads + 1
     local models = { { providerID = 'test', id = 'built-in' } }
     if catalog_reads > 3 then
@@ -345,6 +373,10 @@ mock = function(raw)
       { type = 'assistant', content = { { type = 'reasoning' }, { type = 'text', text = '{"edits":[]}' } } },
       { type = 'user', id = p.text:match('stale$') and 'earlier' or id },
     }
+    if p.text:match('offline$') then
+      local failure = { type = 'provider.transport', message = 'private' }
+      replies[1] = { type = 'idle', outcome = 'failed', error = failure }
+    end
     return reply({ data = { id = id } })
   end
   if path == 'session/ses_ok/interrupt' then
@@ -372,7 +404,9 @@ for i = 1, 3 do
   assert(not problem and output == '{"edits":[]}' and id == 'ses_ok', tostring(problem))
 end
 assert(catalog_reads == 4 and prompts == 3, 'catalog startup replayed a prompt')
+assert(subscriptions == 1, 'route checks must run even without output callbacks')
 assert(run(o, 4, 'stale') == 'stale')
+assert(run(o, 5, 'offline') == 'connect')
 cancel_and_compact(o)
 cancel_and_replace(o)
 o:stop()
@@ -381,8 +415,11 @@ assert(not run(o, 9))
 assert(#sessions == 1 and interrupts == 2 and compactions == 1)
 o:stop()
 check_error('opencode', { id = 'unsafe' }, 'isolation')
+check_error('opencode', { model = 'fixture' }, 'model')
 check_error('opencode', { model = 'unknown' }, 'model')
 check_error('opencode', { effort = 'unknown' }, 'effort')
+unavailable = true
+check_error('opencode', { model = 'test/gone' }, 'model')
 vim.uv.new_tcp = real_tcp
 vim.fn.delete(tmp, 'rf')
 print('ok - OpenCode V2 session, stale reply, cancel, compact, resume, permissions + variants')

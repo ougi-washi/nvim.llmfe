@@ -29,7 +29,8 @@ for i = 1, n do lines[i] = 'line ' .. i end
 vim.fn.writefile(lines, root .. '/source')
 vim.cmd.edit(root .. '/source')
 local buf = api.nvim_get_current_buf()
-llmfe.setup({ root = root, provider = provider, discovery = false })
+dofile('tests/fixtures/adapter.lua')(provider)
+llmfe.setup({ root = root, discovery = false })
 for i = 1, n do
   at(i)
   feed('V,aedit' .. i .. '<CR>')
@@ -160,14 +161,14 @@ phase('idle')
 assert(vim.fn.getline(1) == 'first' and not pending.draft)
 llmfe.edit()
 draft = api.nvim_get_current_buf()
-llmfe.setup({ provider = provider, discovery = false })
+llmfe.setup({ discovery = false })
 assert(stopped == 1 and api.nvim_get_current_buf() == buf and not api.nvim_buf_is_valid(draft))
 print('ok - parallel completion preserves draft · cancel and setup wipe prompt')
 
 -- Explicitly single-stream transports queue turns, never drop requests or
 -- dispatch a waiting request while cancelling the entire batch.
 provider.capabilities = function() return { history = true } end
-llmfe.setup({ provider = provider, root = root, discovery = false, memory = { persist = false } })
+llmfe.setup({ root = root, discovery = false, memory = { persist = false } })
 pending, ids = {}, {}
 local function batch()
   for row = 1, 3 do
@@ -204,7 +205,7 @@ assert(not vim.uv.fs_stat(file))
 print('ok - single stream · queued cancel · cancel all · forget while busy')
 local compact
 provider.compact = function(_, done) compact = done end
-llmfe.setup({ provider = provider, root = root, discovery = false, memory = { persist = false } })
+llmfe.setup({ root = root, discovery = false, memory = { persist = false } })
 pending, ids = {}, {}
 at(1)
 feed('V,acompact<CR>')

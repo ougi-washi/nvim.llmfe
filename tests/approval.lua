@@ -41,7 +41,8 @@ local provider = {
     pending[#pending + 1] = { id = req.id, body = vim.json.decode(req.prompt), done = done }
   end,
 }
-llmfe.setup({ root = root, provider = provider, memory = { persist = false } })
+dofile('tests/fixtures/adapter.lua')(provider)
+llmfe.setup({ root = root, memory = { persist = false } })
 local function waiting() wait(function() return llmfe.status().approval end) end
 local function phase(p) wait(function() return llmfe.status().phase == p end) end
 local tick = vim.b.changedtick

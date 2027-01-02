@@ -72,6 +72,9 @@ elif mode == "codex":
                     "project_doc_max_bytes": 0,
                 }
             )
+        elif method == "account/read":
+            assert p == {"refreshToken": False}
+            reply(account={"type": "apiKey"}, requiresOpenaiAuth=True)
         elif method == "model/list":
             assert scenario not in ("inherit", "standard")
             if "cursor" not in p:
@@ -105,6 +108,7 @@ elif mode == "codex":
             reply(
                 thread={"id": tid},
                 model="fixture",
+                modelProvider="openai",
                 serviceTier=returned,
                 cwd=os.getcwd(),
                 approvalPolicy="never",
@@ -122,6 +126,15 @@ elif mode == "codex":
             event("turn/started", turn={"id": turn})
             complete("stale")
             if p["input"][0]["text"] == "wait":
+                continue
+            if p["input"][0]["text"] == "reroute":
+                event("model/rerouted", turnId=turn, fromModel="fixture", toModel="alternate")
+                continue
+            if p["input"][0]["text"] == "rate-limit":
+                info = {"httpConnectionFailed": {"httpStatusCode": 429}}
+                error = {"message": "private", "codexErrorInfo": info}
+                event("error", turnId=turn, error=error, willRetry=True)
+                event("turn/completed", turn={"id": turn, "status": "failed", "items": [], "error": error})
                 continue
             if p["input"][0]["text"] == "approval":
                 send(

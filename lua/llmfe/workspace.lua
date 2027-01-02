@@ -5,16 +5,71 @@ local Editor = require('llmfe.editor')
 local inspector = require('llmfe.inspector')
 local locator = require('llmfe.locator')
 local range = require('llmfe.range')
+local model = require('llmfe.model')
 local Workspace = {}
 Workspace.__index = Workspace
 
 function Workspace:available()
   for _, edit in ipairs(self.edits) do
-    if edit.phase == 'idle' and not edit.session.compacting then return edit end
+    if edit.phase == 'idle' and not edit.session.compacting then
+      edit:bind(self.config)
+      return edit
+    end
   end
   local edit = Editor.new(self)
   self.edits[#self.edits + 1] = edit
   return edit
+end
+
+function Workspace:unused(session)
+  if self.config == session.config then return false end
+  for _, edit in ipairs(self.edits) do
+    if edit.session == session and edit.phase ~= 'error' and edit.phase ~= 'idle' then return false end
+  end
+  return true
+end
+
+function Workspace:select(choice)
+  local key = choice and vim.json.encode({
+    choice.provider, choice.model or '', choice.effort or '', tostring(choice.fast),
+    choice.source or '', choice.url or '',
+  }) or ''
+  local config = self.profiles[key]
+  if not config then
+    config = model.config(self.options, choice)
+    self.profiles[key] = config
+    self.groups[config] = { data = self.data, unused = function(session) return self:unused(session) end }
+  end
+  self.config, self.group = config, self.groups[config]
+  for _, edit in ipairs(self.drafts) do
+    if not edit.hunks then
+      edit:bind(config)
+      edit.draft.update()
+    end
+  end
+  if not self.group.primary then self:available() end
+  for session in pairs(self.sessions) do session:release_idle() end
+end
+
+function Workspace:choose_model()
+  if self.picker then return end
+  local edit = self.front
+  local draft, page, serial = edit.draft, edit.view.page, edit.serial
+  local root, source = self:root(), api.nvim_get_current_buf()
+  local reviewing = edit.phase == 'review'
+  if reviewing then edit:pending(edit.issue) end
+  require('llmfe.model_picker').open(self, root, function()
+    if api.nvim_get_current_buf() ~= source then return end
+    if draft and edit.draft == draft and source == draft.buf then draft.resume() end
+    if reviewing and edit.serial == serial and edit.phase == 'paused' and self.front == edit then
+      self:jump(edit)
+      if edit.phase == 'review' then edit.view:restore_page(page) end
+    end
+  end)
+end
+
+function Workspace:suspend(active)
+  for _, group in pairs(self.groups) do group.suspended = active end
 end
 
 function Workspace:inspect(kind)
@@ -25,6 +80,7 @@ end
 -- against their source, even if the working directory is another project.
 function Workspace:root()
   local buf = api.nvim_get_current_buf()
+  if self.picker and self.picker.buf == buf then return self.picker.root end
   if self.panel and self.panel.buf == buf then return self.panel.root end
   local front = self.front
   if front.draft and front.draft.buf == buf then return front.origin.root end
@@ -117,6 +173,7 @@ function Workspace:started(edit)
 end
 
 function Workspace:jump(target)
+  if self.picker then return end
   local next_edit = target or self.next_review
   if not next_edit or next_edit.phase ~= 'paused' then return end
   if self.front.phase == 'switching' or self.front.phase == 'prompt' then return end
@@ -135,7 +192,11 @@ end
 
 function Workspace.new(config)
   local self = setmetatable({
-    config = config,
+    options = config,
+    profiles = {},
+    groups = {},
+    data = {},
+    sessions = {},
     sequence = 0,
     submitted = 0,
     edits = {},
@@ -147,8 +208,10 @@ function Workspace.new(config)
     rollbacks = {},
     rollback_orders = {},
     checks = {},
-    group = {},
   }, Workspace)
+  local choice, warning = model.load()
+  self.model_warning = warning
+  self:select(choice)
   self.bar = require('llmfe.statusline').new(function() self:jump() end)
   self.front = self:available()
   local group = api.nvim_create_augroup('Llmfe', { clear = true })
@@ -318,6 +381,7 @@ function Workspace:current()
 end
 
 function Workspace:invoke(instruction, explicit, source)
+  if self.picker then return end
   local command = source == 'command'
   if self.panel then
     if not instruction and not explicit and not command and self.panel.buf == api.nvim_get_current_buf()
@@ -360,6 +424,10 @@ function Workspace:invoke(instruction, explicit, source)
 end
 
 function Workspace:reset(all)
+  if self.picker then
+    self.picker:close()
+    if not all then return end
+  end
   local panel = self.panel
   if self.disk_prompts then require('llmfe.native.disk').cancel(self, all) end
   local picker = panel and panel.kind == 'requests' and panel.buf == api.nvim_get_current_buf()
@@ -368,10 +436,10 @@ function Workspace:reset(all)
   inspector.close(self)
   if all then
     self:stop_checks()
-    self.group.suspended = true
+    self:suspend(true)
     for _, edit in ipairs(self.edits) do edit:reset() end
-    for _, edit in ipairs(self.edits) do edit.session:cancel() end
-    self.group.suspended = false
+    for session in pairs(self.sessions) do session:cancel() end
+    self:suspend(false)
     self:refresh()
   else
     self.front:focus_changed()
@@ -411,14 +479,15 @@ end
 function Workspace:forget()
   local root = self:root()
   if not root then return end
+  if self.picker then self.picker:close() end
   inspector.close(self)
   local group = self.group
-  group.suspended = true
+  self:suspend(true)
   for _, edit in ipairs(self.edits) do
     local origin = edit.origin or edit.outcome
     if origin and origin.root == root then edit:reset(true) end
   end
-  for _, edit in ipairs(self.edits) do edit.session:detach(root) end
+  for session in pairs(self.sessions) do session:detach(root) end
   require('llmfe.changes').clear(self, root)
   local log_ok = require('llmfe.transcript').forget(self, root)
   local prompts_ok = require('llmfe.prompt_history').forget(root, self.prompts[root])
@@ -430,18 +499,21 @@ function Workspace:forget()
   require('llmfe.project').forget(root)
   require('llmfe.diagnostics').forget()
   local ok = group.primary:forget(root)
+  self.data[root] = nil
+  for _, other in pairs(self.groups) do other.projects[root] = nil end
   ok = ok and prompts_ok and log_ok
-  group.suspended = false
-  for _, edit in ipairs(self.edits) do edit.session:drain() end
+  self:suspend(false)
+  for session in pairs(self.sessions) do session:drain() end
   if not ok then group.primary.warning = 'state' end
   if self.front.phase == 'idle' then self.front:flash(ok and '✓' or '! state') end
   self:refresh()
 end
 
 function Workspace:close()
+  if self.picker then self.picker:close() end
   inspector.close(self)
   self.closed = true
-  self.group.suspended = true
+  self:suspend(true)
   self:stop_checks()
   self.bar:close()
   require('llmfe.changes').clear(self)
@@ -451,7 +523,7 @@ function Workspace:close()
     if edit ~= front then edit:reset() end
   end
   front:reset()
-  for _, edit in ipairs(self.edits) do edit.session:stop() end
+  for session in pairs(self.sessions) do session:stop() end
   require('llmfe.project').forget()
   require('llmfe.verify').forget()
   require('llmfe.diagnostics').forget()

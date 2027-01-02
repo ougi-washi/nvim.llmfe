@@ -29,8 +29,9 @@ local function setup(options, adapter)
   function adapter.request(req, done)
     pending[#pending + 1] = { body = vim.json.decode(req.prompt), done = done }
   end
+  dofile('tests/fixtures/adapter.lua')(adapter)
   llmfe.setup(vim.tbl_extend('force', {
-    root = root, provider = adapter, discovery = false, memory = { persist = false },
+    root = root, discovery = false, memory = { persist = false },
   }, options or {}))
 end
 local function turn(stage)

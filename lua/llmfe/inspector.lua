@@ -193,6 +193,14 @@ local function reading_at(buf, cursor)
   if line and line:find('[^\128-\191]', cursor[2] + 2) then return cursor end
 end
 
+local function output_title(owner, width)
+  local profile = owner.phase == 'error' and owner.outcome and owner.outcome.selection
+    or owner.effective or owner.config
+  local started = owner.activity and owner.activity.started
+  local elapsed = started and (' %ds'):format((vim.uv.hrtime() - started) / 1e9) or ''
+  return clip(' Output' .. elapsed .. ' · ' .. require('llmfe.model').label(profile) .. ' ', width)
+end
+
 local function render(panel, refresh)
   local buf, win = panel.buf, panel.win
   if win and not owns_window(panel) then return end
@@ -220,6 +228,20 @@ local function render(panel, refresh)
     footer = action .. '   ⌫ ✗' .. (width >= 40 and '   → output' or '') .. '   Esc '
   end
   local owner = history and owner_for(panel)
+  if owner and owner.config.model then
+    title = output_title(owner, width)
+    if owner.activity and not panel.timer then
+      panel.timer = fn.timer_start(1000, function(timer)
+        if not owns_window(panel) or owner_for(panel) ~= owner or not owner.activity then
+          fn.timer_stop(timer)
+          panel.timer = nil
+        elseif panel.kind == 'history' then
+          local label = output_title(owner, api.nvim_win_get_width(panel.win))
+          api.nvim_win_set_config(panel.win, { title = { { label, 'Title' } } })
+        end
+      end, { ['repeat'] = -1 })
+    end
+  end
   local action, index = output_action(owner)
   if action then
     local label = ' ↵ ' .. action
@@ -232,7 +254,7 @@ local function render(panel, refresh)
     footer = label .. tail
   elseif owner and owner.activity then
     local activity = owner.activity
-    if activity.stream and not activity.stream.message then
+    if activity.stream and not activity.stream.message and not owner.config.model then
       title = ' Output · ' .. fn.strtrans(activity.provider) .. ' … '
     end
   end
@@ -297,6 +319,7 @@ function M.close(workspace, resume, destination)
   local panel = workspace.panel
   if not panel then return end
   workspace.panel = nil
+  if panel.timer then fn.timer_stop(panel.timer) end
   -- A buffer picker can reuse the floating window before BufLeave runs.
   if owns_window(panel) then api.nvim_win_close(panel.win, true) end
   local edit = panel.review

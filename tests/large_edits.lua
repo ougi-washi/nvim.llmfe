@@ -18,27 +18,27 @@ local function large(kib, selection)
   assert(vim.fn.writefile(rows, name) == 0)
   vim.cmd('hide edit ' .. name)
   local sent, reviewed = nil, {}
+  dofile('tests/fixtures/adapter.lua')({
+    capabilities = function() return { review = selection } end,
+    request = function(req, cb)
+      local payload = vim.json.decode(req.prompt)
+      local t = payload.targets[1]
+      if req.stage == 'generate' then
+        sent = #t.text
+        assert(#payload.context == 0, 'plain text selection pulled in the rest of its containing file')
+        return cb(nil, { edits = { { target = t.id, before = 'old', after = 'new' } } })
+      end
+      local file = payload.files[1]
+      assert(t.text == 'old' and file.before == table.concat(rows, '\n'))
+      assert(file.after == 'new' .. file.before:sub(4))
+      for _, part in ipairs(payload.context) do assert(part.text ~= file.before) end
+      reviewed[req.stage] = true
+      cb(nil, { edits = {} })
+    end,
+  })
   llmfe.setup({
     root = root, memory = { persist = false },
     review = { independent = selection and 'required' or 'auto' },
-    provider = {
-      capabilities = function() return { review = selection } end,
-      request = function(req, cb)
-        local payload = vim.json.decode(req.prompt)
-        local t = payload.targets[1]
-        if req.stage == 'generate' then
-          sent = #t.text
-          assert(#payload.context == 0, 'plain text selection pulled in the rest of its containing file')
-          return cb(nil, { edits = { { target = t.id, before = 'old', after = 'new' } } })
-        end
-        local file = payload.files[1]
-        assert(t.text == 'old' and file.before == table.concat(rows, '\n'))
-        assert(file.after == 'new' .. file.before:sub(4))
-        for _, part in ipairs(payload.context) do assert(part.text ~= file.before) end
-        reviewed[req.stage] = true
-        cb(nil, { edits = {} })
-      end,
-    },
   })
   feed(selection and 'ggV,areplace old<CR>' or 'gg,areplace old<CR>')
   review()
@@ -70,18 +70,18 @@ assert(vim.fn.writefile(vim.split(ref, '\n', { plain = true }), root .. '/notes'
 vim.cmd.edit(item(1))
 local batch = '@item*.txt #notes update'
 local body
+dofile('tests/fixtures/adapter.lua')({ request = function(req, cb)
+  body = vim.json.decode(req.prompt)
+  local edits = {}
+  for _, t in ipairs(body.targets) do
+    for _, before in ipairs(lines) do
+      edits[#edits + 1] = { target = t.id, before = before, after = 'after' }
+    end
+  end
+  cb(nil, vim.json.encode({ edits = edits }))
+end })
 llmfe.setup({
   root = root, memory = { persist = false },
-  provider = { request = function(req, cb)
-    body = vim.json.decode(req.prompt)
-    local edits = {}
-    for _, t in ipairs(body.targets) do
-      for _, before in ipairs(lines) do
-        edits[#edits + 1] = { target = t.id, before = before, after = 'after' }
-      end
-    end
-    cb(nil, vim.json.encode({ edits = edits }))
-  end },
 })
 -- Expire one real work slice at a known point, independent of machine speed.
 -- Let the queued continuation run after cancellation to catch late resumes.
@@ -152,22 +152,22 @@ assert(vim.fn.writefile(vim.split(original, '\n', { plain = true }), path) == 0)
 vim.cmd('hide edit ' .. path)
 local instruction, refinement = ('generate '):rep(100) .. 'code', ('refine '):rep(100) .. 'code'
 local compact, late, stopped
+dofile('tests/fixtures/adapter.lua')({
+  request = function(req, done)
+    local payload = vim.json.decode(req.prompt)
+    assert(payload.targets[1].text == original)
+    if payload.previous then
+      assert(payload.previous == first and payload.instruction == refinement)
+      assert(payload.original_instruction == instruction)
+    end
+    local after = payload.previous and final or first
+    done(nil, vim.json.encode({ edits = { { target = 'file_1', before = original, after = after } } }))
+  end,
+  compact = function(data, done) compact, late = vim.json.decode(data), done end,
+  stop = function() stopped = true end,
+})
 llmfe.setup({
   root = root, discovery = false,
-  provider = {
-    request = function(req, done)
-      local payload = vim.json.decode(req.prompt)
-      assert(payload.targets[1].text == original)
-      if payload.previous then
-        assert(payload.previous == first and payload.instruction == refinement)
-        assert(payload.original_instruction == instruction)
-      end
-      local after = payload.previous and final or first
-      done(nil, vim.json.encode({ edits = { { target = 'file_1', before = original, after = after } } }))
-    end,
-    compact = function(data, done) compact, late = vim.json.decode(data), done end,
-    stop = function() stopped = true end,
-  },
 })
 llmfe.edit(instruction)
 review()

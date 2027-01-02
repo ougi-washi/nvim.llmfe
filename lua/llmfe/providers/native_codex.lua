@@ -1,6 +1,8 @@
 -- One app-server per isolated agent workspace. Native tools own the work,
 -- the editor owns approval UI and reconstructs edits from the workspace.
 local process = require('llmfe.providers.process')
+local models = require('llmfe.providers.codex_models')
+local field = require('llmfe.providers.model_field')
 local Adapter, Turn = {}, {}
 Adapter.__index, Turn.__index = Adapter, Turn
 
@@ -19,11 +21,14 @@ function Turn:emit(event)
   return ok and handled ~= false
 end
 
-function Turn:finish(err)
+function Turn:status(action, detail) self:emit({ kind = 'activity', action = action, detail = detail }) end
+
+function Turn:finish(err, catalog)
   local a = self.adapter
   if a.job ~= self then return end
   a.job = nil
-  if err then a:disconnect() end
+  if err or not self.request then a:disconnect() end
+  if not self.request then return self.done(err, catalog) end
   self.done(err, { session_id = self.thread, text = self.final or '' })
 end
 
@@ -293,18 +298,11 @@ function Turn:server_request(id, method, p)
   end
 end
 
-local function start_items(who, tid)
+local function start_items(job, who, tid)
   who.finished = nil
   who.turn, who.completed, who.bytes, who.phases = tid, {}, {}, {}
   who.actions, who.shown = {}, {}
-end
-
--- Only surface Codex's public error category. The full provider error
--- can contain request bodies or private server diagnostics.
-local function category(err)
-  local info = type(err) == 'table' and err.codexErrorInfo
-  if type(info) == 'table' then info = next(info) end
-  return str(info) and info:match('^%a%w*$')
+  if not who.agent then job:status('waiting', 'model response') end
 end
 
 -- Public app-server warnings can precede turn/started. A failed Code
@@ -349,6 +347,8 @@ function Turn:receive(msg)
   if type(p) ~= 'table' then return end
   if method == 'warning' then
     return self:warning(p)
+  elseif method == 'configWarning' then
+    return self:warning({ message = p.summary })
   elseif method == 'serverRequest/resolved' then
     local ticket = self.prompts[p.requestId]
     if ticket and ticket.dismiss then ticket.dismiss() end
@@ -366,7 +366,7 @@ function Turn:receive(msg)
     return self:settled()
   end
   if method == 'turn/started' then
-    if not who.turn then start_items(who, p.turn.id) end
+    if not who.turn then start_items(self, who, p.turn.id) end
     return
   elseif method == 'turn/completed' then
     local turn = p.turn
@@ -381,12 +381,17 @@ function Turn:receive(msg)
       return self:settled()
     end
     if turn.status == 'interrupted' then return self:finish('cancelled') end
-    if turn.status ~= 'completed' then return self:finish(category(turn.error) or 'turn') end
+    if turn.status ~= 'completed' then
+      return self:finish(models.category(turn.error) or self.failure or 'turn')
+    end
     self.answered = true
     return self:settled()
   end
   if not who.turn or p.turnId ~= who.turn then return end
-  if method == 'item/started' or method == 'item/completed' then
+  if method == 'model/rerouted' and not who.agent and field(p.toModel) then
+    self:emit(vim.tbl_extend('force', self.adapter.route, { model = p.toModel }))
+    if self.adapter.config.model and self.adapter.config.model ~= p.toModel then self:finish('rerouted') end
+  elseif method == 'item/started' or method == 'item/completed' then
     self:item(who, p.item, method == 'item/completed')
   elseif method == 'item/agentMessage/delta' and p.itemId and not who.completed[p.itemId] then
     message(self, who, p.itemId, p.delta, who.phases[p.itemId], true)
@@ -394,8 +399,10 @@ function Turn:receive(msg)
     self:changes(who, p.itemId, p.changes, 'inProgress')
   elseif method == 'turn/diff/updated' then
     self:emit({ kind = 'checkpoint' })
-  elseif method == 'error' and p.willRetry then
-    activity(self, who, nil, 'retrying', category(p.error) or 'Codex')
+  elseif method == 'error' then
+    local reason = models.category(p.error)
+    if not p.willRetry and not who.agent then self.failure = reason end
+    activity(self, who, nil, p.willRetry and 'retrying' or 'failed', reason or 'Codex')
   end
 end
 
@@ -410,20 +417,22 @@ function Turn:submit()
     if a.job ~= self then return end
   end
   self.startup = nil
+  self:emit(a.route)
+  self:status('sending', a.route.model)
   self:rpc('turn/start', {
     threadId = self.thread,
     input = { { type = 'text', text = self.request.prompt } },
     model = c.model,
     effort = c.effort,
-    serviceTier = c.fast and 'priority' or nil,
+    serviceTier = a.tier,
     serviceTierForTurn = c.fast == false and 'default' or nil,
     sandboxPolicy = c.readonly and { type = 'readOnly', networkAccess = false } or nil,
     approvalPolicy = c.readonly and 'never' or nil,
   }, function(result, err)
-    if err then return self:finish('turn') end
+    if err then return self:finish(models.category(err.data) or 'turn') end
     local id = result.turn.id
     if not str(id) or who.turn and id ~= who.turn then return self:finish('protocol') end
-    if not who.turn then start_items(who, id) end
+    if not who.turn then start_items(self, who, id) end
   end)
 end
 
@@ -432,12 +441,13 @@ function Turn:open()
   local id = not a.config.readonly and self.request.session_id or nil
   if id and id == a.thread then return self:submit() end
   local c = a.config
+  self:status(id and 'resuming' or 'starting', 'thread')
   self:rpc(id and 'thread/resume' or 'thread/start', {
     cwd = c.root,
     threadId = id,
     excludeTurns = id and true or nil,
     model = c.model,
-    serviceTier = c.fast and 'priority' or nil,
+    serviceTier = a.tier,
     sandbox = c.readonly and 'read-only' or nil,
     approvalPolicy = c.readonly and 'never' or nil,
   }, function(result, err)
@@ -447,7 +457,7 @@ function Turn:open()
         self.request.session_id = nil
         return self:open()
       end
-      return self:finish('session')
+      return self:finish(models.category(err.data) or 'session')
     end
     local thread = result.thread.id
     if not str(thread) or id and id ~= thread or result.cwd ~= c.root then return self:finish('workspace') end
@@ -462,27 +472,58 @@ function Turn:open()
       return self:finish('isolation')
     end
     if c.model and result.model ~= c.model then return self:finish('model') end
-    if c.fast and result.serviceTier ~= 'priority' then return self:finish('fast') end
+    if a.tier and result.serviceTier ~= a.tier then return self:finish('fast') end
+    if (c.source or str(result.modelProvider)) and result.modelProvider ~= a.provider then
+      return self:finish('route')
+    end
+    a.route = {
+      kind = 'model',
+      model = field(result.model) or a.model.id,
+      source = a.model.source,
+      effort = c.effort or field(result.reasoningEffort) or a.model.default_effort,
+    }
+    if a.model.fast then a.route.fast = c.fast ~= false and result.serviceTier == a.model.tier end
     a.thread = thread
     self:submit()
   end)
 end
 
+function Turn:discover()
+  models.read(self, function(err, catalog, provider)
+    if err or not self.request then return self:finish(err, catalog) end
+    local a = self.adapter
+    local c = a.config
+    local id = c.model or catalog.default
+    local model = vim.iter(catalog.models):find(function(item) return item.id == id end)
+    if not model then return self:finish('model') end
+    if c.effort and not vim.tbl_contains(model.efforts, c.effort) then return self:finish('effort') end
+    if c.fast and not model.fast then return self:finish('fast') end
+    a.provider = provider or 'openai'
+    a.model, a.tier = model, c.fast and model.tier or nil
+    self:open()
+  end)
+end
+
 function Adapter:disconnect()
   if self.proc then self.proc:stop() end
-  self.proc, self.thread = nil, nil
+  self.proc, self.thread, self.model, self.tier, self.route = nil, nil, nil, nil, nil
 end
 
 function Adapter:start(job)
   if self.job ~= job then return end
-  if self.proc and self.proc:alive() then return job:open() end
+  if self.proc and self.proc:alive() then
+    if job.request and self.model then return job:open() end
+    return job:discover()
+  end
   self:disconnect()
   local c = self.config
   if not c.wrap then return job:finish('isolation') end
-  local args = vim.deepcopy(c.command or { 'codex', 'app-server' })
+  local args = require('llmfe.providers.command')('codex')
   args[#args + 1] = '--stdio'
   local argv, problem = c.wrap(args)
   if not argv then return job:finish(problem or 'isolation') end
+  job:status('connecting', 'app-server')
+  if self.job ~= job then return end
   local proc, err
   local function stop(reason)
     if proc ~= self.proc then return end
@@ -514,20 +555,22 @@ function Adapter:start(job)
     { clientInfo = { name = 'llmfe', title = 'llmfe', version = '0.1.0' } },
     function(_, init_error)
       if init_error then return job:finish('initialize') end
-      if job:send({ method = 'initialized', params = vim.empty_dict() }) then job:open() end
+      if job:send({ method = 'initialized', params = vim.empty_dict() }) then job:discover() end
     end
   )
 end
 
+function Adapter:catalog(done, notify) return self:run(nil, notify or function() end, done) end
+
 function Adapter:run(request, notify, done)
   if self.closed or self.job then
     local err = self.closed and 'closed' or 'busy'
-    vim.schedule(function() done(err, { text = '' }) end)
+    vim.schedule(function() done(err, request and { text = '' }) end)
     return function() end
   end
   local job = setmetatable({
     adapter = self,
-    request = vim.tbl_extend('force', {}, request),
+    request = request and vim.tbl_extend('force', {}, request),
     notify = notify,
     done = done,
     pending = {},

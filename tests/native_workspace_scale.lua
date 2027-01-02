@@ -16,7 +16,15 @@ for i = 1, 1050 do
 end
 
 local ws, err
-Workspace.open({ root = root, readonly_paths = { 'reference' } }, function(problem, workspace)
+local events, stages = {}, {}
+Workspace.open({
+  root = root,
+  readonly_paths = { 'reference' },
+  progress = function(action, detail)
+    events[#events + 1] = action .. ' ' .. detail
+    stages[action] = detail
+  end,
+}, function(problem, workspace)
   ws, err = workspace, problem
 end)
 assert(vim.wait(20000, function() return ws or err end, 5), 'native open stalled')
@@ -26,6 +34,10 @@ if err and err:find('Bubblewrap') then
   return
 end
 assert(ws, err)
+assert(events[1] == 'reading buffers' and stages.scanning == 'workspace', vim.inspect(events))
+assert(stages.copying and stages.copied == '1052 files · 34.0 MiB', vim.inspect(events))
+assert(events[#events] == 'checking Bubblewrap', vim.inspect(events))
+local finished = #events
 local argv = assert(ws:wrap({
   '/bin/sh',
   '-ec',
@@ -55,6 +67,7 @@ for _, entry in ipairs(changes) do
   end
 end
 assert(uv.fs_stat(root .. '/source').size == #large + 1)
+assert(finished == #events)
 ws:close()
 assert(vim.wait(5000, function() return not uv.fs_stat(ws.private) end, 5))
 print('ok - 17 MiB edit and read-only reference · 1,051 staged files · cancelled scan preserves deltas')

@@ -1,3 +1,4 @@
+vim.env.PATH = vim.fs.dirname(vim.env.PROVIDER) .. ':' .. vim.env.PATH
 local module = require('llmfe.providers.native_opencode')
 local workspace = require('llmfe.native_workspace')
 local http = require('llmfe.providers.http')
@@ -29,7 +30,6 @@ assert(vim.wait(5000, function() return ws or problem end, 5) and ws, problem)
 local function adapter(readonly)
   return module.new({
     root = ws.root,
-    command = { vim.env.PROVIDER, 'serve' },
     readonly = readonly,
     model = not readonly and 'fixture/stub' or nil,
     effort = not readonly and 'high' or nil,
@@ -70,6 +70,19 @@ local function seen(turn, kind, action, actor)
     :any(function(e) return e.kind == kind and e.action == action and e.actor == actor end)
 end
 
+local client = adapter()
+local catalog, issue
+client:catalog(function(err, result)
+  issue, catalog = err, result
+end)
+assert(vim.wait(10000, function() return catalog or issue end, 5) and catalog, issue)
+assert(catalog.default == 'fixture/stub' and catalog.source == 'Fixture')
+assert(vim.iter(catalog.models):any(function(model)
+  return model.id == 'fixture/stub' and model.name == 'Stub' and vim.deep_equal(model.efforts, { 'high' })
+end))
+assert(not client.proc)
+client:close()
+
 local edit, paused = adapter(), adapter()
 local stalled = begin(paused, 'Pause')
 local main = begin(edit, 'Modify target')
@@ -94,6 +107,9 @@ assert(stalled.count == 1 and stalled.err == 'cancelled')
 paused:close()
 main.deferred(1)
 local id = finish(main, 'Reviewed')
+assert(vim.iter(main.events):any(function(event)
+  return event.kind == 'model' and event.model == 'fixture/stub' and event.effort == 'high'
+end))
 assert(seen(main, 'permission') and seen(main, 'question'))
 assert(seen(main, 'activity', 'reading') and seen(main, 'activity', 'editing'))
 assert(seen(main, 'activity', 'agent') and seen(main, 'activity', 'reading', 'agent'))
@@ -102,6 +118,9 @@ local output = table.concat(main.messages)
 assert(output:find('Reading') and output:find('Reviewed') and not output:find('Peer checked'), output)
 assert(finish(begin(edit, 'Resume', id), 'Remembered') == id)
 assert(finish(begin(edit, 'Fresh'), 'Clean') ~= id)
+local refused = begin(edit, 'Refused')
+assert(vim.wait(5000, function() return refused.count > 0 end, 5))
+assert(refused.err == 'http_401' and not vim.inspect(refused.events):find('private response', 1, true))
 edit:close()
 local restart = adapter()
 assert(finish(begin(restart, 'Resume', id), 'Remembered') == id)
@@ -149,11 +168,9 @@ vim.ui.select = function(choices, options, cb)
   end
 end
 vim.cmd.edit('target.txt')
+assert(require('llmfe.model').save({ provider = 'opencode', model = 'fixture/stub', source = 'Fixture' }))
 llmfe.setup({
-  provider = 'opencode',
   root = vim.fn.getcwd(),
-  command = vim.fn.exepath('opencode') ~= vim.env.PROVIDER and { vim.env.PROVIDER, 'serve' } or nil,
-  model = 'fixture/stub',
   review = { independent = 'required' },
   memory = { persist = false },
 })

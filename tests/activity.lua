@@ -11,16 +11,14 @@ vim.cmd.edit(root .. '/a.txt')
 vim.cmd('set nowrap signcolumn=yes')
 local source = api.nvim_get_current_buf()
 local calls, cancelled = {}, {}
-local opts = {
-  root = root, discovery = false, key = ',a', provider = 'test',
-  providers = { test = {
-    request = function(req, done)
-      assert(type(req.on_output) == 'function')
-      calls[#calls + 1] = { send = req.on_output, done = done, id = req.id }
-    end,
-    cancel = function(id) cancelled[id] = true end,
-  } },
-}
+local opts = { root = root, discovery = false, key = ',a' }
+dofile('tests/fixtures/adapter.lua')({
+  request = function(req, done)
+    assert(type(req.on_output) == 'function')
+    calls[#calls + 1] = { send = req.on_output, done = done, id = req.id }
+  end,
+  cancel = function(id) cancelled[id] = true end,
+}, 'test')
 llmfe.setup(opts)
 local function feed(s) api.nvim_feedkeys(vim.keycode(s), 'mx', false) end
 local function wait(check)

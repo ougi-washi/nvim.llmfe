@@ -1,10 +1,10 @@
 # nvim.llmfe
 
-Run Codex or OpenCode in Neovim. Review changes across files without autosaving.
+Use Codex, OpenCode, Pi, Claude, Gemini or a local model in Neovim. Review changes without autosaving.
 
 ## Install
 
-Native mode requires Neovim 0.12+, Linux user namespaces, `/usr/bin/bwrap` and a configured Codex or OpenCode 2.x CLI.
+Requires Neovim 0.12+ and a [configured provider](doc/configuration.md). Native Codex and OpenCode 2.x need Linux user namespaces and `/usr/bin/bwrap`.
 
 ```lua
 -- lazy.nvim
@@ -12,7 +12,6 @@ Native mode requires Neovim 0.12+, Linux user namespaces, `/usr/bin/bwrap` and a
   "ougi-washi/nvim.llmfe",
   main = "llmfe",
   opts = {
-    provider = "codex", -- or "opencode"
     memory = { instructions = { "Only add comments when asked." } },
   },
 }
@@ -20,9 +19,9 @@ Native mode requires Neovim 0.12+, Linux user namespaces, `/usr/bin/bwrap` and a
 
 ## Make an edit
 
-1. Open a file or select code with `v` / `V`.
-2. Press `<leader>a`, type a request and press Enter.
-3. In the diff, press **Enter** to keep or **Backspace** to undo.
+1. Run **`:LLMFEModel`**. Choose the provider, model, speed and reasoning where available. OpenCode Go and API appear separately.
+2. Open a file or select code. Press **`<leader>a`**. Check the model above the prompt, type a request and press Enter.
+3. Press **`<leader>a`** again for live progress or an error. In the diff, press **Enter** to keep or **Backspace** to undo.
 
 **Review before `:w`.** Native edits appear immediately. Saving writes the whole buffer, including pending edits.
 
@@ -33,6 +32,7 @@ Press `,a` anywhere in the project to resume a request. A selection always start
 
 | Where | Key | Action |
 |---|---|---|
+| New prompt | Tab | Change model without losing your draft |
 | Empty prompt | ↑ | Recall a prompt or draft, then browse with ↑ / ↓ |
 | Prompt | Ctrl-J | Insert a newline |
 | Several requests | `,a` | Pick one, or use a marked line to go straight to it |
@@ -55,6 +55,7 @@ Press `,a` anywhere in the project to resume a request. A selection always start
 
 | Command | Action |
 |---|---|
+| `:LLMFEModel` | Choose a model for new requests. Your choice survives restarts. |
 | `:LLMFE simplify this function` | Send a request directly |
 | `:LLMFE` | Jump to the oldest waiting review |
 | `:LLMFEChanges` | Revisit edits and reverse decisions |

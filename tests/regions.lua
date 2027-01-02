@@ -2,17 +2,17 @@ local api, llmfe = vim.api, require('llmfe')
 local root = vim.fn.tempname()
 vim.fn.mkdir(root, 'p')
 local replacement, sent
+dofile('tests/fixtures/adapter.lua')({
+  request = function(r, cb)
+    local t = r.targets[1]
+    sent = t.text
+    cb(nil, { edits = { { target = t.id, before = t.text, after = replacement } } })
+  end,
+})
 llmfe.setup({
   discovery = false,
   root = root,
   memory = { persist = false },
-  provider = {
-    request = function(r, cb)
-      local t = r.targets[1]
-      sent = t.text
-      cb(nil, { edits = { { target = t.id, before = t.text, after = replacement } } })
-    end,
-  },
 })
 local function wait()
   assert(vim.wait(500, function() return llmfe.status().phase ~= 'generating' end, 1))

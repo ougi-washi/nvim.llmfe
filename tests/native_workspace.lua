@@ -70,6 +70,21 @@ put(root .. '/private.key', 'private')
 put(root .. '/vendor/a', 'private')
 put(root .. '/credentials-inline', 'api_key = "' .. vim.fn.sha256('dummy') .. '"')
 put(root .. '/credentials-inline.dat', 'asset\0api_key = "' .. vim.fn.sha256('dummy') .. '"')
+local secret = ('z'):rep(16)
+local denied_assets = {
+  'BEGIN\0RSA PRIVATE KEY',
+  'https:' .. '//user:pass@example.org',
+  'ghp_' .. secret,
+  'github_pat_' .. secret,
+  'sk-' .. secret,
+  'AKIA' .. secret,
+  'xoxb-' .. secret,
+  'service-PaSs_WoRd"\0=\127"abcdefgh1234',
+  "access_token:\1'secret+_./=-'",
+}
+for index, value in ipairs(denied_assets) do
+  put(root .. '/asset-' .. index, 'data\0' .. value .. '\0more')
+end
 assert(uv.fs_symlink(parent .. '/sibling', root .. '/link'))
 assert(vim.system({ 'git', 'init', '--quiet' }, { cwd = root }):wait().code == 0)
 put(root .. '/.git/info/exclude', 'not-on-disk\n')
@@ -104,6 +119,8 @@ local opts = {
   unnamed = { buf = scratch, path = 'untitled' },
 }
 local function open(done) return Workspace.open(opts, done) end
+local events = {}
+opts.progress = function(action, detail) events[#events + 1] = action .. ' ' .. detail end
 local ws, err = await(open)
 if err and err:find('Bubblewrap') then
   assert(arg[1] ~= 'required', err)
@@ -111,6 +128,11 @@ if err and err:find('Bubblewrap') then
   return
 end
 assert(ws, err)
+assert(vim.tbl_contains(events, 'indexing private Git'), vim.inspect(events))
+for index in ipairs(denied_assets) do
+  assert(not ws.stamps['asset-' .. index], 'copied credential in binary asset ' .. index)
+end
+opts.progress = nil
 local other = assert(await(open))
 assert(ws.path ~= other.path and ws.root == root)
 assert(ws:current('a.lua') and ws:current('fresh/sub/new') and not ws:current('../sibling'))
@@ -400,4 +422,21 @@ local cancel = open(function() interrupted = true end)
 cancel()
 vim.wait(50)
 assert(not interrupted)
+local stop, count = nil, 0
+opts.progress = function(action)
+  count = count + 1
+  if action == 'scanning' then stop() end
+end
+stop = open(function() interrupted = true end)
+assert(vim.wait(3000, function() return count >= 2 end, 5))
+local at_cancel = count
+vim.wait(100)
+assert(not interrupted and count == at_cancel)
+opts.progress = nil
+local isolate = require('llmfe.native_isolate')
+local command = isolate.command
+isolate.command = function() error('provider configuration') end
+local _, failure = await(open)
+isolate.command = command
+assert(failure == 'Bubblewrap configuration failed', failure)
 print('ok - dirty rename blocked · revert · symlink refused · cancellation')

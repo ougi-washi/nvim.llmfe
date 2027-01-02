@@ -10,19 +10,19 @@ vim.fn.writefile({ initial }, root .. '/' .. main)
 vim.fn.writefile({ term .. ' ' .. value }, root .. '/' .. other)
 vim.cmd.edit(root .. '/' .. main)
 local requests, launches, cancels = {}, 0, 0
+dofile('tests/fixtures/adapter.lua')({
+  request = function(req, done)
+    requests[#requests + 1] = { p = vim.json.decode(req.prompt), done = done, id = req.id }
+  end,
+  start = function() launches = launches + 1 end,
+  cancel = function(n)
+    assert(requests[#requests].id == n)
+    cancels = cancels + 1
+  end,
+})
 local options = {
   root = root,
   memory = { persist = false },
-  provider = {
-    request = function(req, done)
-      requests[#requests + 1] = { p = vim.json.decode(req.prompt), done = done, id = req.id }
-    end,
-    start = function() launches = launches + 1 end,
-    cancel = function(n)
-      assert(requests[#requests].id == n)
-      cancels = cancels + 1
-    end,
-  },
 }
 llmfe.setup(options)
 local function wait(fn) assert(vim.wait(3000, fn, 5), vim.inspect(llmfe.status())) end

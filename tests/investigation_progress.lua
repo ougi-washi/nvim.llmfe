@@ -22,14 +22,14 @@ local function request()
 end
 local function start(instruction, review, discovery, semantic)
   calls = 0
+  dofile('tests/fixtures/adapter.lua')({
+    capabilities = function() return { review = review } end,
+    request = function(req, done)
+      calls = calls + 1
+      pending = { body = vim.json.decode(req.prompt), done = done }
+    end,
+  })
   llmfe.setup({
-    provider = {
-      capabilities = function() return { review = review } end,
-      request = function(req, done)
-        calls = calls + 1
-        pending = { body = vim.json.decode(req.prompt), done = done }
-      end,
-    },
     root = root, memory = { persist = false }, discovery = discovery, semantic = semantic,
     review = { independent = false },
   })

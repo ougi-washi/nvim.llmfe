@@ -94,21 +94,20 @@ local function read(path)
   end
 end
 
-function M.open(root, config)
+function M.open(root, config, shared_data)
   local dir = vim.fn.stdpath('state') .. '/llmfe'
   local file = dir .. '/' .. vim.fn.sha256(root) .. '.json'
-  local data = config.memory.persist and read(file) or nil
-  local name = type(config.provider) == 'string' and config.provider or 'custom'
+  local data = shared_data or config.memory.persist and read(file) or nil
   local profile = vim.fn.sha256(vim.json.encode({
     'investigation-v4',
-    name,
+    config.provider or 'custom',
     config.model or '',
     config.effort or '',
     tostring(config.fast),
     config.exclude or {},
     config.discovery ~= false,
     config.url or '',
-    config.command or {},
+    config.source or '',
     config.memory.instructions or '',
     config.memory.conventions or '',
   }))

@@ -8,15 +8,15 @@ local function file(name, lines)
 end
 local function capture(instruction, queries)
   local turns = {}
+  dofile('tests/fixtures/adapter.lua')({
+    request = function(req, done)
+      turns[#turns + 1] = vim.json.decode(req.prompt)
+      done(nil, #turns == 1 and { queries = queries } or { edits = {} })
+    end,
+  })
   llmfe.setup({
     root = root,
     memory = { persist = false },
-    provider = {
-      request = function(req, done)
-        turns[#turns + 1] = vim.json.decode(req.prompt)
-        done(nil, #turns == 1 and { queries = queries } or { edits = {} })
-      end,
-    },
   })
   llmfe.edit(instruction)
   assert(vim.wait(10000, function() return llmfe.status().phase ~= 'generating' end, 5))

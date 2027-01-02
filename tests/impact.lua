@@ -89,12 +89,12 @@ local function take(stage)
 end
 local function propose(before, after, risk)
   calls = {}
+  dofile('tests/fixtures/adapter.lua')({
+    capabilities = function() return { review = true } end,
+    request = function(req, done) pending = { body = vim.json.decode(req.prompt), done = done } end,
+  })
   llmfe.setup({
     root = root, memory = { persist = false },
-    provider = {
-      capabilities = function() return { review = true } end,
-      request = function(req, done) pending = { body = vim.json.decode(req.prompt), done = done } end,
-    },
   })
   llmfe.edit('adjust calculation')
   take('generate').done(nil, { risk = risk,

@@ -7,17 +7,17 @@ local function wait(phase)
   assert(vim.wait(2000, function() return llmfe.status().phase == phase end, 5), vim.inspect(llmfe.status()))
 end
 local sent = {}
+dofile('tests/fixtures/adapter.lua')({
+  request = function(req, done)
+    local body = vim.json.decode(req.prompt)
+    sent[#sent + 1] = body
+    local file = body.targets[1]
+    done(nil, { edits = { { target = file.id, before = 'requested', after = 'revised' } } })
+  end,
+})
 llmfe.setup({
   root = root,
   memory = { persist = false },
-  provider = {
-    request = function(req, done)
-      local body = vim.json.decode(req.prompt)
-      sent[#sent + 1] = body
-      local file = body.targets[1]
-      done(nil, { edits = { { target = file.id, before = 'requested', after = 'revised' } } })
-    end,
-  },
 })
 
 local lines = { 'requested', 'unchanged', 'elsewhere' }

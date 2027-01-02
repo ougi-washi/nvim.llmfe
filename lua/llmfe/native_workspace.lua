@@ -127,7 +127,7 @@ end
 
 local function shutdown(self, reason)
   if self.closed then return end
-  self.closed = true
+  self.closed, self.update = true, nil
   if self.probe and not self.probe:is_closing() then pcall(self.probe.kill, self.probe, 9) end
   if self.worker then
     workers[self.worker] = nil
@@ -145,6 +145,16 @@ local function shutdown(self, reason)
 end
 
 function Workspace:close() shutdown(self) end
+
+local function advance(self, action, detail)
+  if self.update then pcall(self.update, action, detail) end
+  return not self.closed
+end
+
+function Workspace.progress(worker, action, detail)
+  local self = workers[worker]
+  if self then advance(self, action, detail) end
+end
 
 -- IDs let an older scan finish without invoking a cancelled continuation.
 function Workspace.receive(worker, id, err, value)
@@ -316,6 +326,7 @@ function Workspace.open(options, done)
       private = private,
       patch_name = private .. '.patch',
       provider = options.provider,
+      update = options.progress,
       live = {},
       readonly_paths = options.readonly_paths or {},
       exclude = options.exclude or {},
@@ -328,6 +339,7 @@ function Workspace.open(options, done)
       self:close()
       done(err)
     end
+    if not advance(self, 'reading', 'buffers') then return end
     local ok, overlays, policies = pcall(capture, self, options.unnamed, options.targets or {})
     if not ok then return fail(overlays) end
     local started, worker = pcall(vim.fn.jobstart, {
@@ -345,7 +357,10 @@ function Workspace.open(options, done)
       on_exit = function()
         -- An interrupted startup or worker failure can preempt its own
         -- VimLeavePre handler. Clean up after that last writer exits.
-        if uv.fs_lstat(private) then vim.system({ '/usr/bin/rm', '-rf', '--', private }, { cwd = '/' }) end
+        if uv.fs_lstat(private) then
+          local ok = pcall(vim.system, { '/usr/bin/rm', '-rf', '--', private }, { cwd = '/' })
+          if not ok then pcall(vim.fn.delete, private, 'rf') end
+        end
         if not self.closed and self.probe then return fail('workspace worker exited') end
         shutdown(self, 'workspace worker exited')
       end,
@@ -363,6 +378,7 @@ function Workspace.open(options, done)
     request(self, 'open', {
       root = root,
       private = private,
+      progress = self.update and worker or nil,
       overlays = overlays,
       policies = policies,
       targets = options.targets or {},
@@ -372,7 +388,10 @@ function Workspace.open(options, done)
     }, function(err, stamps)
       if err then return fail(err) end
       self.stamps = stamps
-      local cmd, reason = self:wrap({ '/usr/bin/true' })
+      if not advance(self, 'checking', 'Bubblewrap') then return end
+      self.update = nil
+      local wrapped, cmd, reason = pcall(self.wrap, self, { '/usr/bin/true' })
+      if not wrapped then return fail('Bubblewrap configuration failed') end
       if not cmd then return fail(reason) end
       local spawned, probe = pcall(
         vim.system,

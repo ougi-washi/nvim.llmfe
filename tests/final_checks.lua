@@ -32,28 +32,28 @@ function verifier.run(_, project, files, done)
   function job.finish(status) done(result(status)) end
   return function() job.cancellations = job.cancellations + 1 end
 end
+dofile('tests/fixtures/adapter.lua')({
+  request = function(req, done)
+    local t = req.targets[1]
+    local value = req.instruction == 'refine' and 'revised' or 'new'
+    done(nil, {
+      edits = { { target = t.id, before = t.text, after = t.text:gsub('old', value) } },
+      verification = { {
+        target = t.id, kind = 'behavior', requirement = 'replace', condition = 'value updated',
+        example = 'old', expected = value,
+      } },
+    })
+  end,
+  compact = function(data, done)
+    last_compaction = vim.json.decode(data)
+    compacted[#compacted + 1] = last_compaction[1].path
+    done()
+  end,
+})
 llmfe.setup({
   root = function(buf) return vim.fs.dirname(api.nvim_buf_get_name(buf)) end,
   discovery = false,
   verification = { checks = { { name = 'check', command = { 'true' } } } },
-  provider = {
-    request = function(req, done)
-      local t = req.targets[1]
-      local value = req.instruction == 'refine' and 'revised' or 'new'
-      done(nil, {
-        edits = { { target = t.id, before = t.text, after = t.text:gsub('old', value) } },
-        verification = { {
-          target = t.id, kind = 'behavior', requirement = 'replace', condition = 'value updated',
-          example = 'old', expected = value,
-        } },
-      })
-    end,
-    compact = function(data, done)
-      last_compaction = vim.json.decode(data)
-      compacted[#compacted + 1] = last_compaction[1].path
-      done()
-    end,
-  },
 })
 
 local function preview(folder, name, lines)

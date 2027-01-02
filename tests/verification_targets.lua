@@ -42,7 +42,8 @@ end
 local function start(discovery, verification)
   assert(#pending == 0)
   vim.cmd('hide buffer ' .. origin)
-  llmfe.setup({ root = root, discovery = discovery, provider = provider(), verification = verification,
+  dofile('tests/fixtures/adapter.lua')(provider())
+  llmfe.setup({ root = root, discovery = discovery, verification = verification,
     review = { independent = 'required' }, memory = { persist = false } })
   vim.cmd('1LLMFE change value')
   return turn('generate')

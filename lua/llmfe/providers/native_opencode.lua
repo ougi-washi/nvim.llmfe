@@ -3,19 +3,13 @@
 local http = require('llmfe.providers.http')
 local process = require('llmfe.providers.process')
 local inputs = require('llmfe.providers.native_opencode_inputs')
+local models = require('llmfe.providers.opencode_models')
+local category = models.category
 local Adapter, Turn = {}, {}
 Adapter.__index, Turn.__index = Adapter, Turn
 
 local function valid(id) return type(id) == 'string' and id:match('^[%w_-]+$') ~= nil end
 local function str(s) return type(s) == 'string' and s ~= '' and s or nil end
-
--- Structured failures may include a raw provider response and request
--- metadata. Report only the HTTP status or public error category.
-local function category(problem)
-  if type(problem) ~= 'table' then return end
-  if type(problem.status) == 'number' then return 'http_' .. problem.status end
-  if valid(problem.type) then return problem.type end
-end
 
 -- Two first-time OpenCode processes can race the same SQLite migrations.
 -- Gate just the first handshake. Every server and turn remains independent.
@@ -41,6 +35,12 @@ function Turn:emit(event)
   return ok and accepted ~= false
 end
 
+function Turn:progress(action, detail)
+  if self.action == action and self.detail == detail then return end
+  self.action, self.detail = action, detail
+  self:emit({ kind = 'activity', action = action, detail = detail })
+end
+
 function Turn:finish(err, text)
   local a = self.adapter
   if a.job ~= self then return end
@@ -49,7 +49,8 @@ function Turn:finish(err, text)
   for _, cancel in pairs(self.pending) do
     cancel()
   end
-  if err then a:disconnect() end
+  if err or not self.request then a:disconnect() end
+  if not self.request then return self.done(err, text) end
   self.done(err, { text = text or '', session_id = self.session })
 end
 
@@ -109,6 +110,21 @@ function Turn:child(id)
   if valid(id) and not self.sessions[id] then self.sessions[id] = { actor = 'agent' } end
 end
 
+function Turn:route(model)
+  local id, effort, err = models.route(self.adapter.model, model)
+  if not id then return self:finish(err) end
+  if not err and self.current == id and (not effort or self.effort == effort) then return end
+  self.current, self.effort = id, effort
+  local config = self.adapter.config
+  self:emit({
+    kind = 'model',
+    model = id,
+    source = models.source(model.providerID, config.model == id and config.source or nil),
+    effort = effort,
+  })
+  if err then self:finish(err) end
+end
+
 function Turn:event(kind, data)
   if kind == 'session.created' and self.sessions[data.parentID] then
     return self:child(data.sessionID)
@@ -146,10 +162,13 @@ function Turn:event(kind, data)
     self.prompts[id] = true
   elseif kind == 'session.step.started' then
     who.message, who.tools = data.assistantMessageID, {}
+    if not who.actor and type(data.model) == 'table' then self:route(data.model) end
   elseif kind == 'session.retry.scheduled' or kind == 'session.execution.failed' then
     local action = kind == 'session.retry.scheduled' and 'retrying' or 'failed'
     local detail = category(data.error)
     if not who.actor and action == 'failed' then self.failure = detail end
+    if detail == 'connect' then detail = 'connection failed' end
+    if detail == 'auth' then detail = 'sign in · /connect' end
     self:emit({ kind = 'activity', action = action, detail = detail or 'OpenCode', actor = who.actor })
   elseif kind == 'session.compaction.started' then
     self:emit({ kind = 'activity', action = 'running', detail = 'compaction', actor = who.actor })
@@ -227,17 +246,21 @@ function Turn:result(cursor)
     if err then return self:finish(err) end
     for _, msg in ipairs(reply.data) do
       if not self.answer and msg.type == 'idle' and msg.outcome ~= 'succeeded' then
-        return self:finish(self.failure or 'turn')
+        return self:finish(self.failure or category(msg.error) or 'turn')
       elseif not self.answer and msg.type == 'assistant' then
         if msg.error and msg.error ~= vim.NIL then return self:finish(category(msg.error) or 'turn') end
         local parts = {}
         for _, part in ipairs(msg.content) do
           if part.type == 'text' then parts[#parts + 1] = part.text end
         end
-        self.answer = { id = msg.id, text = table.concat(parts) }
+        self.answer = { id = msg.id, model = msg.model, text = table.concat(parts) }
       elseif msg.type == 'user' then
         local answer = self.answer
         if msg.id ~= self.admitted or not answer then return self:finish('stale') end
+        if type(answer.model) == 'table' then
+          self:route(answer.model)
+          if self.adapter.job ~= self then return end
+        end
         local sent = 0
         for _, size in pairs(self.sent[answer.id] or {}) do
           sent = sent + size
@@ -277,6 +300,7 @@ end
 
 function Turn:submit()
   self.early = {}
+  self:progress('sending', models.id(self.adapter.model))
   self:api(
     'POST',
     'session/' .. self.session .. '/prompt',
@@ -286,8 +310,10 @@ function Turn:submit()
       local msg = reply.data
       if not valid(msg.id) or msg.sessionID ~= self.session then return self:finish('protocol') end
       self.admitted = msg.id
+      self:progress('waiting', 'model response')
       for _, event in ipairs(self.early) do
         self:event(event.type, event.data)
+        if self.adapter.job ~= self then return end
       end
       self.early = nil
       if self.reconnect then self:recover() end
@@ -298,13 +324,19 @@ end
 
 function Turn:subscribe()
   local connected
+  self:progress(self.admitted and 'reconnecting' or 'connecting', 'events')
   self:api('GET', 'event', nil, function(err, _, status)
-    if not connected or (status and status >= 400) then return self:finish(err or 'stream') end
+    if not connected or err == 'protocol' or err == 'json' or status and status >= 400 then
+      return self:finish(err or 'stream')
+    end
     vim.defer_fn(function() self:subscribe() end, 100)
   end, function(event)
     if event.type == 'server.connected' then
       connected = true
-      if self.admitted then return self:recover() end
+      if self.admitted then
+        self:progress('waiting', 'model response')
+        return self:recover()
+      end
       if self.early then
         self.reconnect = true
         return
@@ -333,6 +365,7 @@ function Turn:open(id, switched)
   local config, model = self.adapter.config, self.adapter.model
   if id and not valid(id) then return self:finish('session') end
   local path = id and 'session/' .. id or 'session'
+  self:progress(id and 'resuming' or 'opening', 'session')
   local body
   if not id then
     body = {
@@ -376,6 +409,7 @@ function Turn:open(id, switched)
     end
     self.session = data.id
     self.sessions[data.id] = {}
+    self:route(data.model)
     self:subscribe()
   end)
 end
@@ -384,34 +418,66 @@ end
 -- location's built-in plugins. During startup even model/default can be
 -- null. Wait on the small activation list, not the entire model catalog.
 function Turn:activation()
+  self:progress('waiting', 'OpenCode plugins')
   self:api('GET', 'plugin', nil, function(problem, plugins)
     if problem then return self:finish(problem) end
     if not vim.islist(plugins.data) then return self:finish('protocol') end
-    if #plugins.data == 0 and plugins.location and plugins.location.directory == self.adapter.config.root then
+    if plugins.location and plugins.location.directory ~= self.adapter.config.root then
+      return self:finish('workspace')
+    end
+    if #plugins.data == 0 and plugins.location then
       return vim.defer_fn(function() self:activation() end, 100)
     end
     self:discover(true)
   end)
 end
 
+function Turn:list(endpoint, done)
+  local data, pages = {}, {}
+  local function receive(err, result)
+    if err then return self:finish(err) end
+    if not vim.islist(result.data) then return self:finish('protocol') end
+    vim.list_extend(data, result.data)
+    local cursor = result.cursor and str(result.cursor.next)
+    if not cursor then return done(data) end
+    if pages[cursor] then return self:finish('protocol') end
+    pages[cursor] = true
+    self:api('GET', endpoint .. '?cursor=' .. vim.uri_encode(cursor), nil, receive)
+  end
+  self:api('GET', endpoint, nil, receive)
+end
+
+function Turn:catalog()
+  self:progress('reading', 'models')
+  self:list('provider', function(providers)
+    self:list('model', function(items)
+      self:api('GET', 'model/default', nil, function(err, result)
+        if err then return self:finish(err) end
+        local catalog, problem = models.catalog(providers, items, result.data)
+        self:finish(problem, catalog)
+      end)
+    end)
+  end)
+end
+
 function Turn:discover(settled)
   local a = self.adapter
   local config = a.config
+  if not self.request then
+    if not settled then return self:activation() end
+    return self:catalog()
+  end
   local desired = not config.readonly and self.request.session_id or nil
-  if a.model or not (config.model or config.effort) then return self:open(desired) end
-  self:api('GET', config.model and 'model' or 'model/default', nil, function(err, result)
-    if err then return self:finish(err) end
-    local models = result.data
-    if not config.model then models = type(models) == 'table' and { models } or {} end
-    if not vim.islist(models) then return self:finish('protocol') end
+  if a.model then return self:open(desired) end
+  if not config.model and not settled then return self:activation() end
+  self:progress('checking', config.model or 'default model')
+  local function select_model(items)
     local match
-    for _, m in ipairs(models) do
-      if
-        m.enabled ~= false
-        and (not config.model or config.model == m.id or config.model == m.providerID .. '/' .. m.id)
-      then
-        if match then return self:finish('model') end
+    for _, m in ipairs(items) do
+      local id = models.id(m)
+      if id and (not config.model or config.model == id) then
         match = m
+        break
       end
     end
     if not match then
@@ -425,6 +491,11 @@ function Turn:discover(settled)
     end
     a.model = { providerID = match.providerID, id = match.id, variant = config.effort }
     self:open(desired)
+  end
+  if config.model then return self:list('model', select_model) end
+  self:api('GET', 'model/default', nil, function(err, result)
+    if err then return self:finish(err) end
+    select_model({ result.data })
   end)
 end
 
@@ -443,14 +514,17 @@ function Adapter:start(job)
   if not initialized then
     if booting then
       waiting[job] = true
+      job:progress('waiting', 'OpenCode startup')
       return
     end
     booting = job
   end
-  local args = vim.deepcopy(config.command or { 'opencode', 'serve' })
+  local args = require('llmfe.providers.command')('opencode')
   vim.list_extend(args, { '--stdio', '--hostname', '127.0.0.1', '--port', '0' })
   local argv, problem = config.wrap(args)
   if not argv then return job:finish(problem or 'isolation') end
+  job:progress('starting', 'OpenCode server')
+  if self.job ~= job then return end
   local password = vim.base64.encode(vim.uv.random(32))
   self.headers = { Authorization = 'Basic ' .. vim.base64.encode('opencode:' .. password) }
   local proc, err
@@ -465,7 +539,8 @@ function Adapter:start(job)
   proc, err = process.spawn(argv, {
     cwd = config.root,
     group = true,
-    env = { OPENCODE_PASSWORD = password, OPENCODE_DISABLE_AUTOUPDATE = '1' },
+    env = config.environment and config.environment(password)
+      or { OPENCODE_PASSWORD = password, OPENCODE_DISABLE_AUTOUPDATE = '1' },
     on_message = function(msg)
       if self.proc ~= proc then return end
       if self.url or not str(msg.url) or not msg.url:match('^http://127%.0%.0%.1:%d+$') then
@@ -473,6 +548,7 @@ function Adapter:start(job)
       end
       self.url = msg.url
       local owner = self.job
+      owner:progress('connecting', 'OpenCode server')
       owner:api('GET', 'info', nil, function(issue, info)
         if issue then return owner:finish(issue) end
         if not str(info.version) or not info.version:match('^2%.') then return owner:finish('version') end
@@ -486,6 +562,10 @@ function Adapter:start(job)
   })
   if not proc then return job:finish(err) end
   self.proc = proc
+end
+
+function Adapter:catalog(done, notify)
+  return self:run(nil, notify or function() end, done)
 end
 
 function Adapter:run(request, notify, done)

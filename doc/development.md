@@ -14,7 +14,8 @@ and `/usr/bin/{bwrap,prlimit,python3}`.
 | `make native ADAPTERS="codex opencode pi claude acp"` | All CLI integrations. `acp` uses Gemini CLI. |
 
 Set `LLMFE_NATIVE_DEFAULTS=1` to exercise inherited provider settings.
-Use `LLMFE_CODEX_BIN` or `LLMFE_OPENCODE_BIN` for executables outside `PATH`.
+For an executable outside `PATH`, set `LLMFE_CODEX_BIN`, `LLMFE_OPENCODE_BIN`,
+`LLMFE_PI_BIN`, `LLMFE_CLAUDE_BIN` or `LLMFE_ACP_BIN` (Gemini).
 The Codex fixture needs the standalone executable and both matching helpers.
 
 The native benchmark reports workspace preparation, first request and first

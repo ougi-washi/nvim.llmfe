@@ -20,8 +20,9 @@ local function start(instruction, provider, prepare)
   open('main')
   provider = provider or {}
   provider.request = capture
+  dofile('tests/fixtures/adapter.lua')(provider)
   llmfe.setup({
-    provider = provider, root = root, memory = { persist = false }, review = { independent = 'required' },
+    root = root, memory = { persist = false }, review = { independent = 'required' },
   })
   llmfe.edit(instruction)
   wait(function() return #requests == 1 end)
@@ -175,9 +176,9 @@ local function server(dispatch)
 end
 local client = assert(vim.lsp.start({ name = 'llmfe-delayed', cmd = server, root_dir = root }))
 wait(function() return #vim.lsp.get_clients({ bufnr = 0 }) > 0 end)
+dofile('tests/fixtures/adapter.lua')({ request = capture, capabilities = function() return { review = true } end })
 llmfe.setup({
   root = root, memory = { persist = false },
-  provider = { request = capture, capabilities = function() return { review = true } end },
 })
 local Project = require('llmfe.project')
 local new, reads, searches = Project.new, {}, 0

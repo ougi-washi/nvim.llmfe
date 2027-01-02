@@ -7,8 +7,7 @@ Session.__index = Session
 -- A single-stream adapter shares one scheduler across all editor requests.
 function M.new(config, group)
   group = group or {}
-  local name = config.provider
-  local custom = type(name) == 'table' and name or (config.providers or {})[name]
+  local name, custom = config.provider, config.adapter
   local single = custom and not custom.fork or not custom and (name == 'pi' or name == 'claude')
   if single and group.primary then return group.primary end
   group.projects = group.projects or {}
@@ -25,7 +24,12 @@ function M.new(config, group)
 end
 
 function Session:project(root)
-  if not self.projects[root] then self.projects[root] = memory.open(root, self.config) end
+  if not self.projects[root] then
+    local data = self.group.data
+    local project = memory.open(root, self.config, data and data[root])
+    self.projects[root] = project
+    if data then data[root] = project.data end
+  end
   return self.projects[root]
 end
 
@@ -65,11 +69,8 @@ function Session:forget(root)
 end
 
 local function adapter(config)
-  if type(config.provider) == 'table' then return config.provider end
-  local custom = (config.providers or {})[config.provider]
-  if custom then return custom end
-  local builtins = { codex = true, opencode = true, claude = true, pi = true, acp = true, ['local'] = true }
-  if not builtins[config.provider] then return nil, 'provider' end
+  if config.adapter then return config.adapter end
+  if not require('llmfe.model').names[config.provider] then return nil, 'provider' end
   return require('llmfe.providers.' .. config.provider).new()
 end
 
@@ -137,9 +138,7 @@ function Session:open(root, policy)
     call(a.stop)
     return nil, err
   end
-  local native = type(self.config.provider) == 'string'
-    and not (self.config.providers or {})[self.config.provider]
-  local reviews = caps.review == true or (native and caps.review ~= false)
+  local reviews = caps.review == true or (not self.config.adapter and caps.review ~= false)
   if self.ephemeral and not reviews then
     call(a.stop)
     return nil, 'review'
@@ -171,12 +170,18 @@ function Session:open(root, policy)
   return true
 end
 
+function Session:release_idle()
+  if self.adapter and self.group.unused and not self.compacting and not self.owner
+      and not next(self.tasks) and #self.queue == 0 and self.group.unused(self) then
+    self:disconnect()
+  end
+end
+
 -- Stateful streams retain the turn through all lookup rounds. Stateless
 -- callbacks with the same root and permissions can run independently.
 function Session:drain()
-  if self.group.suspended or self.compacting or self.owner or next(self.tasks) or #self.queue == 0 then
-    return
-  end
+  if self.group.suspended or self.compacting or self.owner or next(self.tasks) then return end
+  if #self.queue == 0 then return self:release_idle() end
   local entry = table.remove(self.queue, 1)
   entry.run()
 end

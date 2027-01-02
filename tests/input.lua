@@ -59,16 +59,16 @@ exec([[
   vim.fn.setreg('a', 'registered')
   tick, undo = vim.b.changedtick, vim.fn.undotree().seq_cur
   calls, plugin = {}, require('llmfe')
+  dofile('tests/fixtures/adapter.lua')({ request = function(req, cb)
+    calls[#calls + 1] = req
+    if #calls == 1 then return cb('offline') end
+    local edit = { target = 'file_1', before = req.targets[1].text, after = 'revised' .. #calls }
+    cb(nil, { edits = { edit } })
+  end })
   plugin.setup({
     key = ',a',
     discovery = false,
     memory = { persist = false },
-    provider = { request = function(req, cb)
-      calls[#calls + 1] = req
-      if #calls == 1 then return cb('offline') end
-      local edit = { target = 'file_1', before = req.targets[1].text, after = 'revised' .. #calls }
-      cb(nil, { edits = { edit } })
-    end },
   })
 ]])
 
@@ -273,7 +273,8 @@ print('ok - project isolation · command history · forgetting an open draft')
 
 local function direct(provider)
   exec(([[
-    require('llmfe.input').open({ provider = %q, history = native_history }, function(text)
+    local function selection() return { provider = %q } end
+    require('llmfe.input').open({ selection = selection, history = native_history }, function(text)
       submitted = text
     end)
   ]]):format(provider))

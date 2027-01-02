@@ -117,10 +117,11 @@ end
 function Activity.new(edit, origin, instruction)
   local source = scope.relative(origin.root, origin.path) or ''
   local log = require('llmfe.transcript').new(edit.workspace, origin.root, source, instruction)
+  if edit.config.model then log:event('› ', require('llmfe.model').label(edit.config, true)) end
   local provider = edit.config.provider
   if type(provider) ~= 'string' or require('llmfe.project').sensitive(provider) then provider = 'model' end
   return setmetatable({
-    edit = edit, log = log, provider = provider,
+    edit = edit, log = log, provider = provider, started = vim.uv.hrtime(),
     source = source ~= '' and source or '[buffer]',
   }, Activity)
 end
@@ -159,7 +160,7 @@ function Activity:native(actor, event)
     self.public = nil
     self.action = actor .. '  ' .. event.action .. '  '
     self.message = vim.trim(table.concat({ actor, event.action, event.detail or '' }, '  '))
-    self.log:event('› ', self.message)
+    self.log:event('› ', self.message, event.progress)
   end
   if self.queued then return end
   self.queued = true

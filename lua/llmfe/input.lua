@@ -8,7 +8,13 @@ local function size(parent)
   return rows, width, limit
 end
 
-local function hint(width)
+local function hint(width, choose)
+  if choose then
+    if width >= 60 then return ' ↵ send   Tab model   ↑↓ history   ^J ↲   ^V paste   Esc × ' end
+    if width >= 40 then return ' ↵ send   Tab model   ↑↓ history   Esc × ' end
+    if width >= 24 then return ' ↵ send   Tab model   Esc ' end
+    return ' ↵   Tab model '
+  end
   if width >= 52 then return ' ↵ send   ⇧↵ / ^J ↲   ↑↓ history   ^V paste   Esc × ' end
   if width >= 40 then return ' ↵ send   ⇧↵ / ^J ↲   ^V paste   Esc × ' end
   if width >= 22 then return ' ↵ send   ^J ↲   Esc × ' end
@@ -40,6 +46,19 @@ function M.open(opts, callback)
   local lines = vim.split(default, '\n', { plain = true })
   api.nvim_buf_set_lines(buf, 0, -1, false, lines)
   local cursor = { #lines, #lines[#lines] }
+  local function title()
+    local label = opts.label or '❯'
+    if opts.selection then
+      local selected = opts.selection()
+      local name = require('llmfe.model').label(selected)
+      if not opts.choose then label = label .. ' refine' end
+      label = label .. ' ' .. name
+    end
+    return { { require('llmfe.view_text').fit(' ' .. label .. ' ', width), 'DiagnosticInfo' } }
+  end
+  local function update()
+    if win and api.nvim_win_is_valid(win) then api.nvim_win_set_config(win, { title = title() }) end
+  end
   local function open_window()
     parent = api.nvim_get_current_win()
     local limit
@@ -54,8 +73,8 @@ function M.open(opts, callback)
       height = math.min(3, limit),
       style = 'minimal',
       border = 'rounded',
-      title = { { ' ' .. (opts.label or '❯') .. ' ', 'DiagnosticInfo' } },
-      footer = hint(width),
+      title = title(),
+      footer = hint(width, opts.choose),
       footer_pos = 'left',
       noautocmd = true,
     })
@@ -79,7 +98,7 @@ function M.open(opts, callback)
       rows, width, warning = r, w, false
       wo.statuscolumn = w >= 6 and ' ' or ''
       api.nvim_win_set_config(win, {
-        relative = 'win', win = parent, row = r, col = 0, width = w, footer = hint(w),
+        relative = 'win', win = parent, row = r, col = 0, width = w, title = title(), footer = hint(w, opts.choose),
       })
     end
     local used = api.nvim_win_text_height(win, { max_height = max + 1 }).all
@@ -94,7 +113,7 @@ function M.open(opts, callback)
   end
 
   -- Only a recalled entry has an index. A retry may already show the latest.
-  local opencode = opts.provider == 'opencode'
+  local function opencode() return opts.selection and opts.selection().provider == 'opencode' end
   local newest, index, draft = #history, nil, default
   if history[newest] == default then index, draft = newest, '' end
   local function entry() return index and history[index] or draft end
@@ -125,7 +144,7 @@ function M.open(opts, callback)
     preferred = nil
     local recalled = vim.split(entry(), '\n', { plain = true })
     api.nvim_buf_set_lines(buf, 0, -1, false, recalled)
-    local pos = opencode and step < 0 and { 1, 0 } or { #recalled, #recalled[#recalled] }
+    local pos = opencode() and step < 0 and { 1, 0 } or { #recalled, #recalled[#recalled] }
     api.nvim_win_set_cursor(win, pos)
     resize()
     return true
@@ -140,9 +159,9 @@ function M.open(opts, callback)
       local boundary = step < 0 and at_start or step > 0 and at_end
       -- Codex accepts either edge of a recall. OpenCode uses only the edge
       -- facing the arrow and can leave a fresh draft to browse history.
-      if boundary or not opencode then
+      if boundary or not opencode() then
         local empty = at_start and at_end
-        local eligible = empty or not index and opencode or index and content() == entry()
+        local eligible = empty or not index and opencode() or index and content() == entry()
         if eligible and browse(step) then return end
       end
       if boundary then return end
@@ -192,7 +211,14 @@ function M.open(opts, callback)
       finish(false)
     end
   end
-  local function submit() finish(true) end
+  local function choose()
+    cursor = api.nvim_win_get_cursor(win)
+    opts.choose()
+  end
+  local function submit()
+    if opts.choose and not opts.selection().provider then return choose() end
+    finish(true)
+  end
   local function paste()
     local ok, text = false, ''
     if fn.has('clipboard') == 1 then ok, text = pcall(fn.getreg, '+') end
@@ -218,7 +244,10 @@ function M.open(opts, callback)
   -- would move the source cursor back a character during InsertLeave.
   map('n', '<Plug>(llmfe-send)', submit)
   map('n', '<Plug>(llmfe-cancel)', cancel)
-  map('i', '<CR>', '<Esc><Plug>(llmfe-send)')
+  vim.keymap.set('i', '<CR>', function()
+    if opts.choose and not opts.selection().provider then return '<Plug>(llmfe-model)' end
+    return '<Esc><Plug>(llmfe-send)'
+  end, { buffer = buf, silent = true, nowait = true, expr = true })
   map('i', '<Esc>', '<Esc><Plug>(llmfe-cancel)')
   map('i', '<C-C>', '<Esc><Plug>(llmfe-cancel)')
   map('n', '<CR>', submit)
@@ -228,6 +257,11 @@ function M.open(opts, callback)
   map('i', '<C-V>', paste)
   map('i', '<Up>', function() arrow(-1) end)
   map('i', '<Down>', function() arrow(1) end)
+  if opts.choose then
+    map('i', '<Plug>(llmfe-model)', choose)
+    map('n', '<Tab>', choose)
+    map('i', '<Tab>', choose)
+  end
   api.nvim_create_autocmd({ 'TextChanged', 'TextChangedI', 'TextChangedP', 'WinResized', 'VimResized' }, {
     buffer = buf,
     callback = resize,
@@ -306,7 +340,7 @@ function M.open(opts, callback)
   end
 
   focus()
-  return { source = source, buf = buf, cancel = cancel, resume = resume, sync = sync }
+  return { source = source, buf = buf, cancel = cancel, resume = resume, sync = sync, update = update }
 end
 
 return M

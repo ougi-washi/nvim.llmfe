@@ -12,11 +12,11 @@ for _, provider in ipairs({ 'codex', 'opencode' }) do
   local file = provider .. '.txt'
   T.open(file, { 'zero' })
   local instructions = provider == 'codex' and rules or vim.split(rules, '\n')
+  local selection = { provider = provider, model = 'test/example' }
   local config = {
-    provider = provider,
     memory = { persist = true, instructions = instructions, conventions = conventions },
   }
-  T.setup(config)
+  T.setup(config, selection)
   local function take(reviewer)
     local call = T.take(reviewer)
     assert(call.provider == provider)
@@ -53,7 +53,7 @@ for _, provider in ipairs({ 'codex', 'opencode' }) do
   local recalled = require('llmfe.prompt_history').open(T.root, { config = config })
   assert(recalled[#recalled] == 'make it three' and not table.concat(recalled):find('<rules>', 1, true))
 
-  T.setup(config)
+  T.setup(config, selection)
   llmfe.edit('resume')
   assert(take().request.session_id == 'edit')
   T.open('parallel-' .. file, { 'other' })
@@ -61,7 +61,7 @@ for _, provider in ipairs({ 'codex', 'opencode' }) do
   assert(not take().request.session_id)
   vim.cmd('LLMFE! all')
 
-  T.setup({ provider = provider, memory = { persist = true, conventions = conventions } })
+  T.setup({ memory = { persist = true, conventions = conventions } }, selection)
   llmfe.edit('different rules')
   local changed = T.take()
   assert(not changed.request.session_id and not changed.prompt:find('<rules>', 1, true))
@@ -69,11 +69,11 @@ for _, provider in ipairs({ 'codex', 'opencode' }) do
   vim.cmd('LLMFE! all')
 
   config.memory.persist = false
-  T.setup(config)
+  T.setup(config, selection)
   llmfe.edit('no persistence')
   assert(not take().request.session_id)
   vim.cmd('LLMFE! all')
-  T.setup({ provider = provider })
+  T.setup(nil, selection)
   llmfe.edit('no rules')
   assert(vim.startswith(T.take().prompt, 'no rules\nFocus '))
   vim.cmd('LLMFE! all')

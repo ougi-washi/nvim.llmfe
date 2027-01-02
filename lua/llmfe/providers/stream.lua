@@ -66,7 +66,9 @@ end
 function Client:submit()
   if not self.job then return end
   if self.job.cancelled then return self:done('cancelled') end
+  if self.job.req.catalog then return self:disconnect('protocol') end
   self.ready = true
+  process.activity(self.job.req, 'waiting', self.state.model or self.config.model or 'model response')
   self.driver.submit(self, self.job.req)
 end
 
@@ -89,6 +91,7 @@ function Client:request(req, cb)
   self.state = {}
   local argv, env = self.driver.command(self, req)
   if not argv then return self:disconnect(env or 'command') end
+  process.activity(req, 'starting', 'CLI')
   local proc, err
   proc, err = process.spawn(argv, {
     cwd = self.cwd,
@@ -105,6 +108,7 @@ function Client:request(req, cb)
   })
   if not proc then return self:disconnect(err) end
   self.proc = proc
+  process.activity(req, 'checking', self.config.model or 'model')
   self.driver.initialize(self)
 end
 
@@ -139,6 +143,7 @@ return function(driver)
   function a.request(req, cb)
     if not pcall(c.request, c, req, cb) then c:disconnect('protocol') end
   end
+  function a.catalog(cb, notify) return process.catalog(c, a, cb, notify) end
   function a.cancel(id) c:cancel(id) end
   if driver.compact then
     function a.compact(decisions, cb)

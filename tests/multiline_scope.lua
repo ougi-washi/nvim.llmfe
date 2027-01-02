@@ -34,15 +34,15 @@ print('ok - multiline scope header · literal pasted body · explicit exclusions
 
 local llmfe, api, calls = require('llmfe'), vim.api, {}
 api.nvim_buf_set_lines(0, 0, -1, true, { 'source', 'untouched' })
+dofile('tests/fixtures/adapter.lua')({
+  request = function(req, cb)
+    calls[#calls + 1] = vim.json.decode(req.prompt)
+    cb(nil, { edits = { { target = 'file_1', before = 'source', after = 'proposal' } } })
+  end,
+})
 llmfe.setup({
   discovery = false,
   memory = { persist = false },
-  provider = {
-    request = function(req, cb)
-      calls[#calls + 1] = vim.json.decode(req.prompt)
-      cb(nil, { edits = { { target = 'file_1', before = 'source', after = 'proposal' } } })
-    end,
-  },
 })
 for i = 1, 2 do
   if i == 1 then vim.cmd('normal! ggV') end

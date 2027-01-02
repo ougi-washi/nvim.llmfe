@@ -299,6 +299,26 @@ function M.sensitive(text, project)
   return result ~= false
 end
 
+local function asset_candidates()
+  local l = vim.lpeg
+  local id = l.R('az', 'AZ', '09') + l.S('_-')
+  local space = l.R('\0\32') + l.S('\127')
+  local url = l.P('://') * (1 - space - l.S('/:')) ^ 1 * ':' * (1 - space - l.S('/@')) ^ 0 * '@'
+  local assignment = l.S(':=') * space ^ 0 * l.S([["']]) ^ -1 * (id + l.S('+./=')) ^ 12
+  local token_start = l.S('gAsx')
+  local marker = l.P('BEGIN') + url + assignment + token_start * id ^ 16
+  local skip = (1 - l.S(':=B') - token_start) ^ 0
+  return skip * (-marker * 1 * skip) ^ 0 * marker
+end
+
+local candidates
+function M.sensitive_asset(raw)
+  if printable:match(raw) then return secrets(raw) end
+  candidates = candidates or asset_candidates()
+  if not candidates:match(raw) then return false end
+  return secrets((raw:gsub('[%z\1-\8\14-\31\127]', ' ')))
+end
+
 function Project:locate(name)
   if not self.names[name] or scope.ignored(self.root, name, self.rules, false, true) then
     return nil, 'excluded'

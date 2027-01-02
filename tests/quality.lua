@@ -66,7 +66,8 @@ local function adapter(reader)
 end
 local function start(case)
   phase, attempts, forked, stopped, cancelled, held = case, {}, 0, 0, false, nil
-  llmfe.setup({ root = root, provider = adapter(), discovery = false, memory = { persist = false } })
+  dofile('tests/fixtures/adapter.lua')(adapter())
+  llmfe.setup({ root = root, discovery = false, memory = { persist = false } })
   vim.cmd('2LLMFE change the selected value')
 end
 local tick = vim.b.changedtick

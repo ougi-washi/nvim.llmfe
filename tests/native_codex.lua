@@ -9,8 +9,13 @@ local function wrap(argv)
 end
 local config = { root = root, wrap = wrap, model = 'custom', effort = 'high', fast = true }
 local function start(client, prompt, id)
-  local result = { events = {}, replies = 0 }
+  local result = { events = {}, startup = {}, replies = 0 }
   result.cancel = client:run({ prompt = prompt, session_id = id }, function(event)
+    if event.kind == 'model' or event.kind == 'activity' and not result.started then
+      if event.action == 'waiting' then result.started = true end
+      result.startup[#result.startup + 1] = event
+      return
+    end
     result.events[#result.events + 1] = event
     event.dismiss = function() event.dismissed = true end
   end, function(err, reply)
@@ -68,11 +73,27 @@ local early = start(editing, 'cancel')
 early.cancel()
 expect(early, 'cancelled')
 assert(launches == 0)
-local function initialize(index)
+local function handshake(index)
   wait(function() return connections[index] end)
   local proc = connections[index]
   proc:reply('initialize')
   proc:take('initialized')
+  return proc
+end
+local entry = {
+  id = 'alias',
+  model = 'custom',
+  displayName = 'Custom',
+  serviceTiers = { { id = 'priority', name = 'Fast' } },
+  supportedReasoningEfforts = { { reasoningEffort = 'low' }, { reasoningEffort = 'high' } },
+  defaultReasoningEffort = 'low',
+  isDefault = true,
+}
+local function initialize(index)
+  local proc = handshake(index)
+  assert(proc:reply('config/read', { config = {} }).cwd == root)
+  assert(proc:reply('account/read', { account = { type = 'apiKey' } }).refreshToken == false)
+  proc:reply('model/list', { data = { entry } })
   return proc
 end
 local first = start(editing, 'inspect')
@@ -87,6 +108,10 @@ assert(params.cwd == root and params.model == 'custom' and params.serviceTier ==
 assert(not params.sandbox and not params.approvalPolicy and not params.baseInstructions)
 proc:notify('turn/started', { threadId = 'main', turn = { id = 'turn' } })
 local generation = proc:reply('turn/start', { turn = { id = 'turn' } })
+assert(first.startup[1].action == 'connecting' and first.startup[#first.startup].action == 'waiting')
+assert(vim.iter(first.startup):any(function(e)
+  return e.kind == 'model' and e.source == 'API' and e.model == 'custom' and e.effort == 'high' and e.fast
+end))
 assert(generation.model == 'custom' and generation.effort == 'high' and generation.serviceTier == 'priority')
 assert(not generation.outputSchema and not generation.sandboxPolicy and not generation.approvalPolicy)
 assert(vim.deep_equal(generation.input, { { type = 'text', text = 'inspect' } }))
@@ -250,11 +275,11 @@ b:fail('thread/resume', 'no rollout found')
 b:reply('thread/start', { thread = { id = 'fresh' }, cwd = root })
 local settings = b:reply('turn/start', { turn = { id = 'new' } })
 assert(settings.threadId == 'fresh' and settings.serviceTierForTurn == 'default')
-local err = { codexErrorInfo = { httpConnectionFailed = { status = 401 } }, message = 'private' }
+local err = { codexErrorInfo = { httpConnectionFailed = { httpStatusCode = 401 } }, message = 'private' }
 b:notify('error', { threadId = 'fresh', turnId = 'new', willRetry = true, error = err })
-assert(missing.events[1].action == 'retrying' and missing.events[1].detail == 'httpConnectionFailed')
+assert(missing.events[1].action == 'retrying' and missing.events[1].detail == 'http_401')
 b:notify('turn/completed', { threadId = 'fresh', turn = { id = 'new', status = 'failed', error = err } })
-expect(missing, 'httpConnectionFailed')
+expect(missing, 'http_401')
 assert(b.stopped)
 local wrong = start(recovery, 'wrong root')
 local c = initialize(4)
@@ -292,6 +317,81 @@ e:reply('thread/start', { thread = { id = 'startup' }, cwd = root })
 expect(startup, 'codex-code-mode-host')
 assert(e.stopped and e:empty() and #startup.events == 0)
 recovery:close()
+local function catalog()
+  local client = module.new({ root = root, wrap = wrap })
+  local outcome = { calls = 0, progress = {} }
+  outcome.cancel = client:catalog(function(err, result)
+    outcome.calls, outcome.err, outcome.result = outcome.calls + 1, err, result
+    client:close()
+  end, function(event)
+    outcome.progress[#outcome.progress + 1] = event.detail
+  end)
+  return outcome, handshake(launches + 1)
+end
+local listed, server = catalog()
+server:reply('config/read', {
+  config = { model = 'custom', model_reasoning_effort = 'high', service_tier = 'fast' },
+})
+server:reply('account/read', { account = { type = 'chatgpt', planType = 'go', email = 'private' } })
+server:reply('model/list', { data = { { model = 'hidden', hidden = true } }, nextCursor = 'more' })
+local page = server:reply('model/list', { data = { entry, entry }, nextCursor = vim.NIL })
+assert(page.cursor == 'more')
+assert(listed.calls == 1 and not listed.err and server.stopped and server:empty(), vim.inspect(listed))
+assert(vim.deep_equal(listed.progress, { 'app-server', 'configuration', 'account', 'models' }))
+local data = listed.result
+assert(data.default == 'custom' and data.effort == 'high' and data.fast)
+assert(data.source == 'ChatGPT Go' and not vim.inspect(data):find('private', 1, true))
+local model = data.models[1]
+assert(#data.models == 1 and model.id == 'custom' and model.name == 'Custom' and model.fast)
+assert(model.default_effort == 'low' and vim.deep_equal(model.efforts, { 'low', 'high' }))
+local noauth, login = catalog()
+login:reply('config/read', { config = {} })
+login:reply('account/read', { account = vim.NIL, requiresOpenaiAuth = true })
+assert(noauth.calls == 1 and noauth.err == 'auth' and login.stopped)
+local cancelled, waiting = catalog()
+cancelled.cancel()
+waiting:reply('config/read', { config = {} })
+assert(cancelled.calls == 1 and cancelled.err == 'cancelled' and waiting.stopped)
+local repeated, pages = catalog()
+pages:reply('config/read', { config = {} })
+pages:reply('account/read', { account = { type = 'apiKey' } })
+for _ = 1, 2 do
+  pages:reply('model/list', { data = {}, nextCursor = 'duplicate' })
+end
+assert(repeated.calls == 1 and repeated.err == 'protocol' and pages.stopped)
+local pinned = module.new(vim.tbl_extend('force', config, { source = 'ChatGPT Plus' }))
+local changed = start(pinned, 'changed')
+local other = handshake(launches + 1)
+other:reply('config/read', { config = {} })
+other:reply('account/read', { account = { type = 'apiKey' } })
+expect(changed, 'route')
+assert(other.stopped and other:empty())
+local wrong_provider = start(module.new(config), 'resumed elsewhere')
+local override = initialize(launches + 1)
+override:reply('thread/start', {
+  thread = { id = 'unexpected' },
+  cwd = root,
+  model = 'custom',
+  modelProvider = 'other',
+  serviceTier = 'priority',
+})
+expect(wrong_provider, 'route')
+assert(override.stopped and override:empty())
+local rerouted = start(module.new(config), 'alternate')
+local redirected = initialize(launches + 1)
+redirected:reply('thread/start', {
+  thread = { id = 'pinned' }, cwd = root, model = 'custom', serviceTier = 'priority',
+})
+redirected:reply('turn/start', { turn = { id = 'turn' } })
+redirected:notify('model/rerouted', { threadId = 'pinned', turnId = 'turn', fromModel = 'custom', toModel = 'alternate' })
+expect(rerouted, 'rerouted')
+assert(rerouted.startup[#rerouted.startup].model == 'alternate' and redirected.stopped)
+for _, selection in ipairs({ { model = 'typo' }, { effort = 'typo' } }) do
+  local unknown = start(module.new(vim.tbl_extend('force', config, selection)), 'blocked')
+  local cli = initialize(launches + 1)
+  expect(unknown, next(selection))
+  assert(cli.stopped and cli:empty())
+end
 process.spawn = saved
 
 -- A detached group is local to one request. Its descendants may inherit

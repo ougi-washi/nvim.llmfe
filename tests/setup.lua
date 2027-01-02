@@ -47,9 +47,9 @@ local adapter = {
     cb(nil, { edits = {} })
   end,
 }
+dofile('tests/fixtures/adapter.lua')(adapter)
 llmfe.setup({
   key = ',g',
-  provider = adapter,
   discovery = false,
   memory = {
     persist = false,

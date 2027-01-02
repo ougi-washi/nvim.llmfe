@@ -48,8 +48,9 @@ if lines[0].split()[-1] != lines[-1].split()[-1]:
     print('pair:3:1: error: mismatched endpoints')
     raise SystemExit(1)
 ]] }
+dofile('tests/fixtures/adapter.lua')(adapter(false))
 llmfe.setup({
-  root = root, provider = adapter(false), discovery = false,
+  root = root, discovery = false,
   memory = { persist = false, compact = false },
   verification = {
     checks = { {

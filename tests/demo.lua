@@ -61,5 +61,6 @@ local function request(req, reply)
   reply(nil, { edits = proposals })
 end
 
-llmfe.setup({ provider = { request = request }, discovery = false, memory = { persist = false } })
+dofile('tests/fixtures/adapter.lua')({ request = request })
+llmfe.setup({ discovery = false, memory = { persist = false } })
 llmfe.edit('simplify in this file')

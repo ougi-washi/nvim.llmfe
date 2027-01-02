@@ -10,7 +10,7 @@ local adapter = {
   request = function(req, cb) cb(nil, '{"edits":[]}', 'example-id') end,
   cancel = function() cancelled = cancelled + 1 end,
 }
-local cfg = { provider = adapter, memory = { persist = false, compact = 'after_review' } }
+local cfg = { adapter = adapter, memory = { persist = false, compact = 'after_review' } }
 local s = sessions.new(cfg)
 for i = 1, 20 do
   s:request(root, { id = i }, function(err, proposal)
@@ -85,7 +85,7 @@ unsafe:stop()
 print('ok - reject unsafe adapter')
 
 local optional = { request = function(_, cb) cb(nil, '{"edits":[]}') end }
-cfg.provider, cfg.model = optional, 'named'
+cfg.adapter, cfg.model = optional, 'named'
 local no_caps = sessions.new(cfg)
 local ok, err = no_caps:open(root)
 assert(not ok and err == 'model', tostring(err))
@@ -104,7 +104,7 @@ print('ok - custom capability checks, local summary fallback')
 
 local active, id, starts, stops = nil, nil, 0, 0
 cfg.model = nil
-cfg.provider = {
+cfg.adapter = {
   start = function(options)
     starts = starts + 1
     active = options.root

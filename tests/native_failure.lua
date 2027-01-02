@@ -9,7 +9,7 @@ end
 -- A background failure targets only its original prompt, even while another
 -- request is streaming in the same project.
 local source = T.open('first.txt', { 'before', 'first', 'second', 'after' })
-T.setup({ provider = 'opencode', memory = { persist = true } })
+T.setup({ memory = { persist = true } }, { provider = 'opencode', model = 'test/example' })
 T.feed('gg0jVj,afix selection<CR>')
 local first = T.take()
 assert(first.prompt:find('Focus first.txt:2-3', 1, true))
@@ -133,7 +133,7 @@ vim.cmd('LLMFE!')
 assert(llmfe.report().id == latest.id)
 print('ok - pinned native failure keeps its report after a parallel success')
 
-T.setup({ provider = 'opencode' })
+T.setup(nil, { provider = 'opencode', model = 'test/example' })
 local moved = T.open('moved.txt', { 'first', 'second', 'third' })
 T.feed('gg0jVj,aonly selection<CR>')
 local away = T.take()

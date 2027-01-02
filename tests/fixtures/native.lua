@@ -19,6 +19,7 @@ local function open(id)
     config.effort = name == 'codex' and 'low' or name ~= 'acp' and 'high' or nil
     config.fast = name == 'codex' or nil
     config.model = models[name]
+    if name == 'pi' then config.source = 'fixture' end
   end
   a.start(config)
   a.resume(id)
@@ -73,33 +74,33 @@ vim.fn.writefile({ source }, root .. '/input')
 vim.fn.writefile({ vim.env.GRAPH_VALUE }, root .. '/' .. dep)
 vim.cmd.edit(root .. '/input')
 local original = vim.api.nvim_get_current_buf()
+dofile(vim.api.nvim_get_runtime_file('tests/fixtures/adapter.lua', false)[1])({
+  capabilities = first.capabilities,
+  request = function(req, cb)
+    rounds = rounds + 1
+    if rounds == 2 then assert(#vim.json.decode(req.prompt).context == 0, 'replayed native context') end
+    if extra then
+      local fields = req.schema.properties
+      local ids = rounds == 3 and { 'file_1', 'file_2' } or { 'file_1' }
+      assert(vim.deep_equal(fields.edits.items.properties.target.enum, ids))
+      ids[#ids + 1] = ''
+      assert(vim.deep_equal(fields.verification.items.properties.target.enum, ids))
+      if rounds == 3 then
+        local targets = vim.json.decode(req.prompt).targets
+        local t = targets[2]
+        assert(#targets == 2 and t.id == 'file_2' and t.path == extra and t.line == 2 and t.text == source)
+      end
+    end
+    first.request(req, function(err, answer, session)
+      assert(session and (not id or id == session), err or 'session changed')
+      id = session
+      cb(err, answer, session)
+    end)
+  end,
+})
 llmfe.setup({
   root = root,
   memory = { persist = false },
-  provider = {
-    capabilities = first.capabilities,
-    request = function(req, cb)
-      rounds = rounds + 1
-      if rounds == 2 then assert(#vim.json.decode(req.prompt).context == 0, 'replayed native context') end
-      if extra then
-        local fields = req.schema.properties
-        local ids = rounds == 3 and { 'file_1', 'file_2' } or { 'file_1' }
-        assert(vim.deep_equal(fields.edits.items.properties.target.enum, ids))
-        ids[#ids + 1] = ''
-        assert(vim.deep_equal(fields.verification.items.properties.target.enum, ids))
-        if rounds == 3 then
-          local targets = vim.json.decode(req.prompt).targets
-          local t = targets[2]
-          assert(#targets == 2 and t.id == 'file_2' and t.path == extra and t.line == 2 and t.text == source)
-        end
-      end
-      first.request(req, function(err, answer, session)
-        assert(session and (not id or id == session), err or 'session changed')
-        id = session
-        cb(err, answer, session)
-      end)
-    end,
-  },
 })
 llmfe.edit('project_alpha ' .. source)
 assert(vim.wait(20000, function() return llmfe.status().phase ~= 'generating' end, 5))

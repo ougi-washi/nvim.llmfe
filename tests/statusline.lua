@@ -95,8 +95,8 @@ print('ok - native mouse click · existing click target preserved')
 exec([[
   local api = vim.api
   llmfe = require('llmfe')
+  dofile('tests/fixtures/adapter.lua')({ request = function(_, cb) reply = cb end })
   llmfe.setup({
-    provider = { request = function(_, cb) reply = cb end },
     discovery = false,
     memory = { persist = false },
   })

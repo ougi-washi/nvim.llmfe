@@ -10,9 +10,9 @@ for _, root in ipairs({ one, two }) do
   fn.writefile({ 'old', 'keep', 'later' }, root .. '/' .. name)
 end
 local jobs = {}
+dofile('tests/fixtures/adapter.lua')({ request = function(req, done) jobs[req.instruction] = { req = req, done = done } end })
 llmfe.setup({
   discovery = false,
-  provider = { request = function(req, done) jobs[req.instruction] = { req = req, done = done } end },
 })
 local function feed(keys) api.nvim_feedkeys(vim.keycode(keys), 'mx', false) end
 local function open(root) vim.cmd('hide edit ' .. fn.fnameescape(root .. '/' .. name)) end

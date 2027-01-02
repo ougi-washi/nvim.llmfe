@@ -6,12 +6,12 @@ fn.writefile({ 'other', 'target' }, root .. '/two')
 vim.cmd('set laststatus=2 mouse=a hidden signcolumn=yes')
 vim.cmd.edit(root .. '/one')
 local callbacks = {}
+dofile('tests/fixtures/adapter.lua')({ request = function(req, reply) callbacks[req.instruction] = reply end })
 local config = {
   root = root,
   key = ',a',
   discovery = false,
   memory = { persist = false },
-  provider = { request = function(req, reply) callbacks[req.instruction] = reply end },
 }
 local function at(row) api.nvim_win_set_cursor(0, { row, 0 }) end
 local function feed(keys) api.nvim_feedkeys(vim.keycode(keys), 'mx', false) end

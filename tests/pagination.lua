@@ -34,7 +34,8 @@ local function ask(query)
   responses[i][2](nil, { queries = { query }, edits = {} })
   return turn(i + 1).results[1]
 end
-llmfe.setup({ provider = provider, root = root, memory = { persist = false } })
+dofile('tests/fixtures/adapter.lua')(provider)
+llmfe.setup({ root = root, memory = { persist = false } })
 llmfe.edit(key())
 turn(1)
 local found = ask({ op = 'references', query = term, count = 100, offset = 10000 })

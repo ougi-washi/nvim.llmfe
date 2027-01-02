@@ -1,6 +1,7 @@
 local http = require('llmfe.providers.http')
 local process = require('llmfe.providers.process')
-local M = {}
+local M = { endpoint = 'http://127.0.0.1:8012/v1' }
+local field = require('llmfe.providers.model_field')
 
 local function calls_tool(message)
   return type(message.tool_calls) == 'table' and next(message.tool_calls) ~= nil
@@ -11,7 +12,26 @@ function M.new()
   local a, cfg, url, model, job = { fork = M.new }
   function a.start(config)
     cfg = config
-    url = (config.url or 'http://127.0.0.1:8012/v1'):gsub('/+$', '')
+    url = (config.url or M.endpoint):gsub('/+$', '')
+  end
+  function a.catalog(cb)
+    return http.request({ method = 'GET', url = url .. '/models' }, function(err, result)
+      if err then return cb(err) end
+      if type(result) ~= 'table' or not vim.islist(result.data) then return cb('protocol') end
+      local models = {}
+      for _, entry in ipairs(result.data) do
+        local id = type(entry) == 'table' and field(entry.id)
+        if id then
+          local levels = entry.supported_reasoning_efforts
+          models[#models + 1] = {
+            id = id, name = field(entry.name) or id,
+            efforts = vim.islist(levels) and vim.tbl_filter(field, levels) or {},
+          }
+        end
+      end
+      if #models == 0 then return cb('models') end
+      cb(nil, { models = models })
+    end)
   end
   function a.capabilities() return { model = true, effort = true, compact = false, structured = true } end
 
@@ -37,6 +57,7 @@ function M.new()
 
   local function submit()
     local req = job.request
+    process.activity(req, 'waiting', model)
     local schema = req.schema
     local system = req.system
     if schema and schema.properties and schema.properties.findings then
@@ -66,7 +87,14 @@ function M.new()
       messages[4] = { role = 'user', content = vim.json.encode({ results = results }) }
     end
     local parts, stopped = {}
+    local function mismatch(result)
+      if result and result.model and result.model ~= vim.NIL and result.model ~= model then
+        process.activity(req, 'rerouted', field(result.model) or 'model')
+        return true
+      end
+    end
     local function event(result)
+      if mismatch(result) then return 'rerouted' end
       if result.error and result.error ~= vim.NIL then return 'turn' end
       local choice = result.choices[1]
       if not choice then return end -- Some servers include a final usage record.
@@ -93,6 +121,7 @@ function M.new()
         json_schema = { name = 'editor_proposals', strict = schema == req.schema, schema = schema },
       },
     }, function(result)
+      if mismatch(result) then return finish('rerouted') end
       if not result then
         if not stopped or #parts == 0 then return finish('turn') end
         return finish(nil, table.concat(parts))
@@ -111,6 +140,7 @@ function M.new()
     if job then return cb('busy') end
     job = { request = req, cb = cb }
     if model then return submit() end
+    process.activity(req, 'connecting', url)
     api('/models', nil, function(result)
       for _, candidate in ipairs(result.data) do
         if type(candidate.id) == 'string' and (not cfg.model or candidate.id == cfg.model) then

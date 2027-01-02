@@ -2,13 +2,12 @@
 -- and stable, with a distinct session ID for each real project.
 local driver = { effort = true, workspace_key = 'pi' }
 local process = require('llmfe.providers.process')
+local field = require('llmfe.providers.model_field')
+local fault = require('llmfe.providers.request_error')
 
 function driver.command(c, req)
   local cfg = c.config
-  local argv = vim.deepcopy(cfg.command or { 'pi' })
-  local system = req.system .. (req.session_schema and '\n' .. vim.json.encode({ schema = req.session_schema }) or '')
-  local path = c:prompt_file(system)
-  if not path then return nil, 'workspace' end
+  local argv = require('llmfe.providers.command')('pi')
   vim.list_extend(argv, {
     '--mode',
     'rpc',
@@ -19,9 +18,15 @@ function driver.command(c, req)
     '--no-prompt-templates',
     '--no-context-files',
     '--no-themes',
-    '--system-prompt',
-    path,
   })
+  if req.catalog then
+    table.insert(argv, '--no-session')
+    return argv
+  end
+  local system = req.system .. (req.session_schema and '\n' .. vim.json.encode({ schema = req.session_schema }) or '')
+  local path = c:prompt_file(system)
+  if not path then return nil, 'workspace' end
+  vim.list_extend(argv, { '--system-prompt', path })
   if not cfg.memory or cfg.memory.persist then
     local dir = c.cwd .. '/sessions'
     vim.fn.mkdir(dir, 'p', 448)
@@ -31,7 +36,13 @@ function driver.command(c, req)
   else
     table.insert(argv, '--no-session')
   end
-  if cfg.model then vim.list_extend(argv, { '--model', cfg.model }) end
+  if cfg.source then
+    local prefix = cfg.source .. '/'
+    if not cfg.model or not vim.startswith(cfg.model, prefix) or #cfg.model == #prefix then return nil, 'model' end
+    vim.list_extend(argv, { '--provider', cfg.source, '--model', cfg.model:sub(#prefix + 1) })
+  elseif cfg.model then
+    vim.list_extend(argv, { '--model', cfg.model })
+  end
   if cfg.effort then vim.list_extend(argv, { '--thinking', cfg.effort }) end
   return argv
 end
@@ -44,15 +55,60 @@ local function rpc(c, command, fields, callback)
   c:send(msg)
 end
 
+local function levels(model)
+  if model.reasoning ~= true then return {} end
+  local map = type(model.thinkingLevelMap) == 'table' and model.thinkingLevelMap or {}
+  return vim.tbl_filter(function(level)
+    if map[level] == vim.NIL then return false end
+    return map[level] ~= nil or level ~= 'xhigh' and level ~= 'max'
+  end, { 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max' })
+end
+
+local function available(c, callback)
+  rpc(c, 'get_available_models', nil, function(data)
+    if not vim.islist(data.models) then return c:disconnect('protocol') end
+    if #data.models == 0 then return c:disconnect('auth') end
+    callback(data.models)
+  end)
+end
+
+local function catalog(c, state)
+  available(c, function(models)
+    local result, current = { models = {} }
+    for _, m in ipairs(models) do
+      if field(m.id) and field(m.provider) then
+        local id = m.provider .. '/' .. m.id
+        local item = { id = id, source = m.provider, name = field(m.name) or m.id, efforts = levels(m) }
+        if type(state.model) == 'table' and m.provider == state.model.provider and m.id == state.model.id then
+          result.default, result.source = id, m.provider
+          result.effort = field(state.thinkingLevel)
+          item.default_effort = result.effort
+          if m.reasoning == true then current = item end
+        end
+        result.models[#result.models + 1] = item
+      end
+    end
+    if #result.models == 0 then return c:disconnect('models') end
+    if current then
+      return rpc(c, 'get_available_thinking_levels', nil, function(data)
+        if not vim.islist(data.levels) then return c:disconnect('protocol') end
+        current.efforts = vim.tbl_filter(field, data.levels)
+        c:done(nil, result)
+      end)
+    end
+    c:done(nil, result)
+  end)
+end
+
 function driver.initialize(c)
   c.state.pending = {}
   rpc(c, 'get_state', nil, function(state)
+    if c.job.req.catalog then return catalog(c, state) end
     local model, cfg = state.model, c.config
-    if
-      not model or (cfg.model and cfg.model ~= model.id and cfg.model ~= model.provider .. '/' .. model.id)
-    then
-      return c:disconnect('model')
-    end
+    if type(model) ~= 'table' or not field(model.provider) or not field(model.id) then return c:disconnect('model') end
+    if cfg.source and model.provider ~= cfg.source then return c:disconnect('route') end
+    local id = model.provider .. '/' .. model.id
+    if cfg.model and cfg.model ~= id then return c:disconnect('model') end
     if
       type(state.sessionId) ~= 'string'
       or (c.id and state.sessionId ~= c.id and (not cfg.memory or cfg.memory.persist))
@@ -61,15 +117,27 @@ function driver.initialize(c)
     end
     if c.state.active == state.sessionId then return c:disconnect('session') end
     c.id, c.state.active = state.sessionId, state.sessionId
-    if cfg.effort then
-      return rpc(c, 'get_available_thinking_levels', nil, function(data)
+    c.state.model = id
+    local function ready()
+      if not cfg.effort then return c:submit() end
+      rpc(c, 'get_available_thinking_levels', nil, function(data)
         if not vim.tbl_contains(data.levels, cfg.effort) or state.thinkingLevel ~= cfg.effort then
           return c:disconnect('effort')
         end
         c:submit()
       end)
     end
-    c:submit()
+    if not cfg.source then return ready() end
+    available(c, function(models)
+      local found = false
+      for _, entry in ipairs(models) do
+        if entry.provider == cfg.source then
+          found = true
+          if entry.id == model.id then return ready() end
+        end
+      end
+      c:disconnect(found and 'model' or 'auth')
+    end)
   end)
 end
 
@@ -114,7 +182,7 @@ function driver.message(c, msg)
       if msg.error == 'Nothing to compact (session too small)' then return c:done() end
       return c:done('compact')
     end
-    if not msg.success then return c:disconnect(msg.command or 'rpc') end
+    if not msg.success then return c:disconnect(fault(msg.error) or field(msg.command) or 'rpc') end
     return callback(msg.data)
   end
   local job = c.job
@@ -134,9 +202,12 @@ function driver.message(c, msg)
       if part.type == 'toolCall' then return c:disconnect('permission') end
       if part.type == 'text' then result[#result + 1] = part.text end
     end
+    job.failure = fault(msg.message.errorMessage)
     job.text = msg.message.stopReason == 'stop' and table.concat(result) or nil
+  elseif msg.type == 'auto_retry_start' then
+    process.activity(job.req, 'retrying', fault(msg.errorMessage) or job.failure or 'provider')
   elseif msg.type == 'agent_settled' then
-    if not job.text or job.text == '' then return c:done('turn') end
+    if not job.text or job.text == '' then return c:done(job.failure or 'turn') end
     c:done(nil, job.text)
   end
 end
