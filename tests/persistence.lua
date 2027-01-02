@@ -53,7 +53,7 @@ end
 dofile('tests/fixtures/adapter.lua')(provider)
 llmfe.setup({ root = root, discovery = false })
 assert(not submitted and resumed == false)
-vim.cmd('LLMFE update in this file')
+vim.cmd('Llfme update in this file')
 assert(vim.wait(2000, function() return llmfe.status().phase == 'review' end, 5), vim.inspect(llmfe.status()))
 if stage == 1 then
   assert(resumed == nil and #submitted.decisions == 0)
@@ -63,7 +63,7 @@ if stage == 1 then
   assert(#partial == 1 and partial[1].accepted, vim.inspect(partial))
   api.nvim_feedkeys(vim.keycode('<Esc>u'), 'mx', false)
   assert(vim.fn.getline(1) == 'first')
-  vim.cmd('LLMFE')
+  vim.cmd('Llfme')
   api.nvim_feedkeys(vim.keycode('<BS>'), 'mx', false)
   assert(vim.wait(800, function() return not llmfe.status().compacting end, 5))
   assert(summary and #summary == 2 and summary[1].live == 'first', vim.inspect(summary))
@@ -72,9 +72,9 @@ if stage == 1 then
 elseif stage == 2 then
   assert(resumed == 'persisted-id')
   assert(#submitted.decisions == 2 and submitted.decisions[1].live == 'first')
-  vim.cmd('LLMFEForget')
+  vim.cmd('Llfme forget')
   assert(not uv.fs_lstat(path))
 else
   assert(resumed == nil and #submitted.decisions == 0)
-  vim.cmd('LLMFE!')
+  vim.cmd('Llfme!')
 end

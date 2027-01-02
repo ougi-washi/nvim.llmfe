@@ -67,7 +67,7 @@ assert(llmfe.status().phase == 'idle' and not vim.bo.modified)
 turn(edit)
 local miss = ask({ op = 'references', query = id() .. '.' .. term })[1]
 assert(miss.alternative and miss.items[1].path == other and miss.items[1].text:find(value, 1, true))
-vim.cmd('LLMFE!')
+vim.cmd('Llfme!')
 assert(launches == 1 and cancels == 1)
 propose()
 vim.wait(15)
@@ -91,7 +91,7 @@ print(
 
 turn(edit)
 ask({ op = 'read', path = other })
-vim.cmd('LLMFE! all')
+vim.cmd('Llfme! all')
 assert(llmfe.status().phase == 'idle' and cancels == 2)
 propose()
 vim.wait(20)

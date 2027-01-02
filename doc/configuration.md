@@ -22,7 +22,7 @@ sandbox settings control which commands can actually run.
 
 ## Choose a model
 
-Open **`:LLMFEModel`** or press **Tab** in a new prompt. First use opens the picker automatically. Nothing is selected until you confirm.
+Open **`:llfme model`** or press **Tab** in a new prompt. First use opens the picker automatically. Nothing is selected until you confirm.
 
 - Use ↑ / ↓ and Enter. Search the list with `/`. Go back with ← or cancel with Esc.
 - Check the source before choosing. **OpenCode Go** and **OpenCode API** can offer the same model name. The full ID identifies the route.
@@ -76,7 +76,7 @@ deletions, permission changes and binaries separately under **Disk**.
 
 Native tasks get a fresh read-only reviewer alongside local checks. Confirmed
 defects go back to the agent. A failed request with no edits skips review.
-Use `:LLMFEReport` for findings and gaps. Press → in the diff for evidence.
+Use `:llfme report` for findings and gaps. Press → in the diff for evidence.
 
 | Option | Usage |
 |---|---|
@@ -93,22 +93,22 @@ Use `:LLMFEReport` for findings and gaps. Press → in the diff for evidence.
 | `memory.instructions` | `{}` | Rules for every LLMFE turn, as a multiline string or list of strings |
 | `memory.conventions` | `{}` | Project conventions as a string or list of strings |
 
-History can contain source code. `:LLMFEForget` clears local project records
+History can contain source code. `:llfme forget` clears local project records
 and detaches the session. Provider retention settings apply separately.
 
 ## Troubleshooting
 
-Use `<leader>a` during a request to see the current step, elapsed time and activity. Use `:LLMFEReport` for the exact route, timings and checks.
+Use `<leader>a` during a request to see the current step, elapsed time and activity. Use `:llfme report` for the exact route, timings and checks.
 
 The picker reads model metadata without sending your prompt. Access, quota or connection errors can still arise when you submit a task. Claude Code may run its own one-token availability check for custom models at submission.
 
 | Symptom | Action |
 |---|---|
-| No shortcut | Check `:verbose nmap <leader>a` and `:verbose xmap <leader>a`. Use `:LLMFE` or set a different `key`. |
+| No shortcut | Check `:verbose nmap <leader>a` and `:verbose xmap <leader>a`. Use `:llfme` or set a different `key`. |
 | Codex warns about `multi_agent` | Remove `multi_agent` from `[features]` in `~/.codex/config.toml`. Use `enabled = true` under `[agents]` to keep subagents enabled. |
 | Codex execution host or server unavailable | Check `:echo exepath('codex')`. Standalone installs need matching `codex-code-mode-host` and `codex-exec-server` next to the resolved executable. |
 | Bubblewrap or workspace error | Check Linux user namespaces and `/usr/bin/bwrap`. Choose a project directory below home or in a separate workspace. Avoid system paths, home itself and `/tmp` itself. |
-| Sign-in, account change or unavailable model | Check the provider CLI, reopen `:LLMFEModel` and confirm the route. |
+| Sign-in, account change or unavailable model | Check the provider CLI, reopen `:llfme model` and confirm the route. |
 | Connection failed or interrupted | Check the provider service or local URL. Enter retries a failed lookup. Esc cancels it. |
 | Failed request, stale text or conflict | See `:help llmfe-retry` for recovery and rollback. |
 

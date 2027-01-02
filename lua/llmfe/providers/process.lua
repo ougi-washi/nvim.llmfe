@@ -44,7 +44,7 @@ function M.interrupt(job, disconnect)
 end
 
 -- A cancelled refinement can still be draining the final response when
--- :LLMFE! finishes a partially accepted review and requests compaction.
+-- :llfme! finishes a partially accepted review and requests compaction.
 function M.queue(job, queued, run, cb, id)
   if job.cancelled and not queued then return { run = run, cb = cb, id = id } end
   cb('busy')

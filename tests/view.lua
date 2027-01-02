@@ -115,7 +115,7 @@ view:ready(origin, { row = 7, path = 'next' }, 1, nil, 'stale')
 grid = screen()
 has(grid, '→ next:8')
 has(grid, '! stale')
-has(grid, ':LLMFE')
+has(grid, ':llfme')
 
 local second = api.nvim_create_buf(false, true)
 api.nvim_buf_set_lines(second, 0, -1, false, { 'first', 'last' })

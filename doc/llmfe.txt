@@ -11,7 +11,7 @@
 Keys                                                             *llmfe-keys*
 
 Use <Leader>a in Normal or Visual mode. The default is \a.
-Examples use ,a for a comma leader. Choose a model with |:LLMFEModel|
+Examples use ,a for a comma leader. Choose a model with `:llfme model`
 or let the first prompt open the picker.
 
   Cursor on                ,a opens
@@ -65,7 +65,7 @@ Focused diff ~
 The hint above the diff belongs to the selected version. A ? means evidence
 or verification is missing. ✓ verified means a matching local check passed.
 
-Open |:LLMFEChanges| to revisit a decision in this Neovim session. Jump to
+Open `:llfme changes` to revisit a decision in this Neovim session. Jump to
 the edit, then press Backspace to undo a ✓ or Enter to keep a ✗.
 
 Changes and Output ~
@@ -84,9 +84,9 @@ Enter jumps there without deciding. With no ↵ action, Enter does nothing.
 Use Left to revisit a ✓ or ✗ in Changes.
 
 For parallel work, press i in Requests or Output, select code and press ,a,
-or use |:LLMFE| with a request. See |:LLMFEHistory| for the whole project.
+or use |:llfme| with a request. See `:llfme history` for the whole project.
 The time beside an action is elapsed time. Scroll up to pause following.
-If progress covers a waiting change, |:LLMFE| jumps to the oldest review.
+If progress covers a waiting change, |:llfme| jumps to the oldest review.
 
 ==============================================================================
 Files and selections                                            *llmfe-scope*
@@ -119,14 +119,14 @@ Recovery                                                        *llmfe-retry*
 Native error        Open Output with ,a. At ↵ retry, Enter restores the
                     prompt in its source buffer. Enter sends. Esc keeps it.
 Partial failure     Press Right in the diff to inspect the error.
-Isolated error      Press ,a to reopen the prompt or :LLMFE! to dismiss.
+Isolated error      Press ,a to reopen the prompt or |:llfme!| to dismiss.
 Failed refinement   The previous decision stays intact. Use ,a on the failed
                     version to inspect and retry that refinement.
 Conflict (!)        Your typing stays visible. Backspace keeps your text.
                     Enter asks before replacing overlapping text.
 Stale selection     Reselect the current text and start a new request.
-Review incomplete   Check |:LLMFEReport| or press Right in the diff.
-No changes (∅)      Read the response in |:LLMFEHistory|.
+Review incomplete   Check `:llfme report` or press Right in the diff.
+No changes (∅)      Read the response in `:llfme history`.
 
 Native text edits appear in modified buffers. Review pending edits before
 :w saves the entire buffer. Use :w ++p to create missing parent directories.
@@ -134,14 +134,14 @@ In Changes, a Disk row represents a rename, deletion, mode or binary change.
 Enter asks for confirmation. Backspace declines the operation.
 
 If ,a does nothing, check |mapleader| and :verbose nmap <leader>a. Use
-|:LLMFE| if a mapping is taken. Lowercase g on a running line opens Output
+|:llfme| if a mapping is taken. Lowercase g on a running line opens Output
 after 'timeoutlen' to allow gg and gd. Existing g mappings take priority.
 With 'notimeout', use ,a.
 
 ==============================================================================
 Check results                                                  *llmfe-report*
 
-Run |:LLMFEReport| for timings, review findings and check results.
+Run `:llfme report` for timings, review findings and check results.
 
   complete      Checks passed with no recorded gaps or assumptions
   partial       Task ended with some edits or only a subset was kept
@@ -154,31 +154,37 @@ Verification commands are off by default. See doc/verification.md.
 ==============================================================================
 Commands                                                     *llmfe-commands*
 
-:LLMFEModel                                                    *:LLMFEModel*
+Type :llfme followed by a space and Tab to see the subcommands.
+Neovim requires an uppercase initial in scripts. Use :Llfme there, e.g.
+`vim.cmd('Llfme model')` in Lua.
+
+:llfme model                                                 *:llfme-model*
     Choose a provider and model. Use Up / Down and Enter. Search with /.
     Left goes back. Esc cancels. For Local, press u to change the URL.
     Choose Codex speed and a reasoning level when available.
-:LLMFE                                                             *:LLMFE*
+:llfme                                                             *:llfme*
     Jump to the oldest waiting review or invoke LLMFE at the cursor.
-:[range]LLMFE {request}
-    Send a request directly. Try :10,24LLMFE Remove duplicate checks
-:LLMFE!                                                           *:LLMFE!*
+:[range]llfme {request}
+    Send a request directly. Try :10,24llfme Remove duplicate checks
+    Only an exact subcommand runs an action. To send the single word
+    "model" as a request, use :llfme -- model.
+:llfme!                                                           *:llfme!*
     Cancel the current request or dismiss its error. Native edits remain
     available. Unconfirmed disk operations from a cancelled run are dropped.
-:LLMFE! all
+:llfme! all
     Cancel all requests and queued work.
-:LLMFEChanges                                               *:LLMFEChanges*
+:llfme changes                                             *:llfme-changes*
     Reopen pending, kept and declined changes for this project.
-:LLMFEHistory                                               *:LLMFEHistory*
+:llfme history                                             *:llfme-history*
     Show project requests, public replies and live activity.
-:LLMFEContext                                               *:LLMFEContext*
+:llfme context                                             *:llfme-context*
     List referenced paths, ranges and retrieval reasons.
-:LLMFEReport                                                 *:LLMFEReport*
+:llfme report                                               *:llfme-report*
     Inspect findings, diagnostics, coverage gaps and verification results.
-:LLMFERollback                                             *:LLMFERollback*
+:llfme rollback                                           *:llfme-rollback*
     Restore the latest matching edit group in memory. Changed or locked
     sources can block rollback. Disk operations and external actions remain.
-:LLMFEForget                                                 *:LLMFEForget*
+:llfme forget                                               *:llfme-forget*
     Stop this project's work, clear local history, reviews, rollback and
     caches, and detach its provider session. Provider records are separate.
 
@@ -191,7 +197,7 @@ Lua inspection ~
 ==============================================================================
 Setup                                                           *llmfe-setup*
 
-Choose the model in |:LLMFEModel|. The prompt shows the selected route.
+Choose the model in `:llfme model`. The prompt shows the selected route.
 Check OpenCode Go or API when names match. Switching updates drafts and
 new requests. Active tasks, reviews and refinements keep their model.
 Your choice persists across projects in stdpath("state")/llmfe/model.json.

@@ -66,7 +66,7 @@ local newpath = key()
 file(newpath, { marker })
 assert(ask({ op = 'read', path = newpath }).items[1].text == marker)
 assert(started == 1)
-vim.cmd('LLMFE!')
+vim.cmd('Llfme!')
 print('ok - generated large file · search page >10k · UTF-8 byte offsets · new files · live buffers')
 
 local nextid = #responses + 1
@@ -85,7 +85,7 @@ answer(nil, { edits = {}, queries = { { op = 'read', path = large }, { op = 'sea
 local concurrent = vim.wait(3000, function() return #pending >= 2 end, 5)
 vim.uv.fs_read = original
 assert(concurrent, 'independent queries must overlap')
-vim.cmd('LLMFE!')
+vim.cmd('Llfme!')
 for _, finish in ipairs(pending) do
   finish()
 end

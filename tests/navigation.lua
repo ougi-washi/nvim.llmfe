@@ -17,7 +17,7 @@ local fake = {
 vim.env.XDG_STATE_HOME = vim.fn.tempname()
 dofile('tests/fixtures/adapter.lua')(fake)
 llmfe.setup({ discovery = false })
-vim.cmd('LLMFE update in this file')
+vim.cmd('Llfme update in this file')
 assert(vim.wait(2000, function() return llmfe.status().phase == 'review' end, 5), vim.inspect(llmfe.status()))
 assert(llmfe.status().total == count, vim.inspect(llmfe.status()))
 local times = {}

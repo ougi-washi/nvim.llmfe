@@ -45,7 +45,7 @@ local function start(discovery, verification)
   dofile('tests/fixtures/adapter.lua')(provider())
   llmfe.setup({ root = root, discovery = discovery, verification = verification,
     review = { independent = 'required' }, memory = { persist = false } })
-  vim.cmd('1LLMFE change value')
+  vim.cmd('1Llfme change value')
   return turn('generate')
 end
 local function criterion(target, kind)
@@ -233,6 +233,6 @@ for _, target in ipairs({ main, spec, 'file_999' }) do
   assert(llmfe.status().error == 'scope' and llmfe.status().total == 0)
   assert(fn.getline(1) == 'entry' and not vim.bo.modified and fn.bufloaded(root .. '/' .. spec) == 0)
 end
-vim.cmd('LLMFE! all')
+vim.cmd('Llfme! all')
 fn.delete(root, 'rf')
 print('ok - model test references never authorize an edit')

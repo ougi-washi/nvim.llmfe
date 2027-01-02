@@ -41,7 +41,7 @@ if restart then
     turn(1).done(nil, { queries = { { op = 'read', path = dep } } })
     turn(2).done(nil, { edits = {}, questions = { question } })
     assert(turn(3).body.questions[1] == question)
-    vim.cmd('LLMFE!')
+    vim.cmd('Llfme!')
     assert(table.concat(vim.fn.readfile(state)):find(question, 1, true))
   else
     assert(stamp == vim.fn.readfile(dir .. '/stamp')[1])
@@ -49,7 +49,7 @@ if restart then
     assert(llmfe.report().resumed and body.targets[1].text == fresh)
     assert(body.results[1].items[1].text == old)
     assert(not vim.json.encode(body):find(question, 1, true), 'restored a question about replaced source')
-    vim.cmd('LLMFEForget')
+    vim.cmd('Llfme forget')
   end
   return
 end
@@ -66,7 +66,7 @@ setup()
 turn(1).done(nil, { queries = { { op = 'read', path = dep }, { op = 'read', path = './' .. dep, line = 1 } } })
 local result = turn(2).body.results
 assert(#result == 1 and result[1].items[1].text == old)
-vim.cmd('LLMFE!')
+vim.cmd('Llfme!')
 local raw = table.concat(vim.fn.readfile(state))
 assert(raw:find(dep, 1, true) and not raw:find(old, 1, true))
 assert(bit.band(vim.uv.fs_stat(state).mode, 511) == 384)
@@ -89,11 +89,11 @@ assert(not repeated.body.decisions[1].references and not vim.json.encode(repeate
 repeated.done(nil, proposal('  ' .. fresh .. '  '))
 wait(function() return llmfe.status().phase == 'review' end)
 assert(llmfe.report().recurrences == 1)
-vim.cmd('LLMFE!')
+vim.cmd('Llfme!')
 api.nvim_buf_set_lines(0, 0, -1, true, { 'different source' })
 setup()
 assert(#turn(5).body.decisions == 0)
-vim.cmd('LLMFEForget')
+vim.cmd('Llfme forget')
 assert(not vim.uv.fs_stat(state))
 api.nvim_buf_set_lines(0, 0, -1, true, { token })
 setup()
@@ -110,7 +110,7 @@ wait(function() return llmfe.status().phase == 'review' end)
 assert(llmfe.report().metrics.refreshes == 1)
 api.nvim_feedkeys(vim.keycode('<CR>'), 'mx', false)
 assert(vim.fn.getline(1) == newest and vim.fn.readfile(root .. '/' .. src)[1] == token)
-vim.cmd('LLMFEForget')
+vim.cmd('Llfme forget')
 
 -- Cancellation can land between the provider reply and the first byte of a
 -- requested file. Only the query plan should survive, never the old text.
@@ -131,13 +131,13 @@ end
 setup()
 turn(9).done(nil, { queries = { { op = 'read', path = dep } } })
 wait(function() return reading_dep end)
-vim.cmd('LLMFE!')
+vim.cmd('Llfme!')
 Project.new = new
 assert(llmfe.status().running == 0)
 api.nvim_buf_set_lines(buf, 0, -1, true, { old })
 setup()
 local restarted = turn(10).body
 assert(llmfe.report().resumed and restarted.results[1].items[1].text == old)
-vim.cmd('LLMFEForget')
+vim.cmd('Llfme forget')
 vim.fn.delete(dir, 'rf')
 print('ok - checkpoints · normalized query replay · changed live dependency · rejection identity · source scoping')

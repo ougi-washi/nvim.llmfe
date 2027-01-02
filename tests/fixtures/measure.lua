@@ -76,7 +76,7 @@ local function sample(i)
   assert(report.metrics.queries == (i and 1 or 0) and report.reviews.independent == 'reviewed')
   assert(report.metrics.retrieval.files == count, 'incomplete file inventory')
   if loaded and parser then assert(report.validation.syntax == 'passed', 'missing C syntax check') end
-  vim.cmd('LLMFE!')
+  vim.cmd('Llfme!')
   return result
 end
 

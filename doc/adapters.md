@@ -1,7 +1,7 @@
 # Lua adapters
 
-Load this offline example and choose **upper** in `:LLMFEModel`. Select a word and type
-`:LLMFE uppercase`. Neovim adds the visual range. Enter applies, Backspace rejects.
+Load this offline example and choose **upper** in `:llfme model`. Select a word and type
+`:llfme uppercase`. Neovim adds the visual range. Enter applies, Backspace rejects.
 
 ```lua
 local llmfe = require("llmfe")
@@ -78,7 +78,7 @@ Each location needs `path`, one-based `line` and `last`, verbatim `evidence` and
 | `verification` | Test suggestions with `target`, `requirement`, `condition`, `kind`, `example` and `expected` |
 
 Use target IDs or `""` for project-wide checks. Put test paths in `condition`
-or `example`. See `:LLMFEReport` for [check results](verification.md) and gaps.
+or `example`. See `:llfme report` for [check results](verification.md) and gaps.
 
 ## Optional hooks
 

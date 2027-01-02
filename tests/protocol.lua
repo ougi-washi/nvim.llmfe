@@ -91,7 +91,7 @@ end
 assert(vim.b.changedtick == tick and not vim.bo.modified)
 local rendered = table.concat(require('llmfe.report').lines(report), '\n')
 assert(rendered:find(condition.condition, 1, true) and rendered:find('one reader', 1, true))
-vim.cmd('LLMFEForget')
+vim.cmd('Llfme forget')
 assert(vim.tbl_isempty(llmfe.report()))
 vim.fn.delete(root, 'rf')
 print('ok - structured responses · linked criteria · no model-certified checks or execution')

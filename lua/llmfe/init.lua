@@ -66,60 +66,16 @@ function M.setup(options)
     mapping = nil
   end
   local key = opts.key and opts.key:gsub('<[Ll]eader>', function() return vim.g.mapleader or '\\' end)
-  opts.key_hint = key or ':LLMFE'
   if key and key ~= '' and vim.fn.mapcheck(key, 'n') == '' and vim.fn.mapcheck(key, 'x') == '' then
+    opts.key_hint = key
     mapping = key
     callback = function() editor:invoke(nil, nil, 'key') end
     vim.keymap.set({ 'n', 'x' }, key, callback, { silent = true, desc = 'LLMFE · edit / revise / resume' })
   else
-    opts.key_hint = ':LLMFE'
+    opts.key_hint = ':llfme'
   end
   editor = require('llmfe.workspace').new(opts)
-  vim.api.nvim_create_user_command('LLMFEModel', function()
-    editor:choose_model()
-  end, { desc = 'Choose provider, model, speed and reasoning' })
-  -- Ex passes the same line numbers for '<,'> and an explicit numeric
-  -- range. Inspect the command before its visual marks are lost.
-  local visual
-  vim.api.nvim_create_autocmd('CmdlineLeave', {
-    group = 'Llmfe',
-    pattern = ':',
-    callback = function()
-      visual = vim.fn.getcmdline():match("^%s*'<,'>LLMFE%f[%A]") and vim.fn.visualmode() or nil
-    end,
-  })
-  vim.api.nvim_create_user_command('LLMFE', function(cmd)
-    local span = cmd.range > 0 and { cmd.line1, cmd.line2, visual = visual } or nil
-    visual = nil
-    if cmd.bang then return editor:reset(cmd.args == 'all') end
-    editor:invoke(cmd.args ~= '' and cmd.args or nil, span, 'command')
-  end, { bang = true, range = true, nargs = '*', desc = 'Inline edit' })
-  vim.api.nvim_create_user_command(
-    'LLMFEForget',
-    function() editor:forget() end,
-    { desc = 'Forget project memory' }
-  )
-  vim.api.nvim_create_user_command('LLMFEChanges', function()
-    editor:inspect('changes')
-  end, { desc = 'Inspect changes and revisit decisions' })
-  vim.api.nvim_create_user_command('LLMFEHistory', function()
-    editor:inspect('history')
-  end, { desc = 'Inspect project requests and model output' })
-  vim.api.nvim_create_user_command('LLMFEContext', function()
-    local rows = {}
-    for _, ref in ipairs(M.context()) do
-      rows[#rows + 1] = ('%s  %d–%d  %s'):format(ref.path, ref.line, ref.last, ref.relation or '')
-    end
-    vim.api.nvim_echo({ { #rows > 0 and table.concat(rows, '\n') or '∅' } }, false, {})
-  end, { desc = 'Retrieved project ranges' })
-  vim.api.nvim_create_user_command('LLMFEReport', function()
-    local rows = require('llmfe.report').lines(M.report())
-    vim.api.nvim_echo({ { table.concat(rows, '\n') } }, false, {})
-  end, { desc = 'Inspect evidence and verification' })
-  vim.api.nvim_create_user_command('LLMFERollback', function()
-    local ok, reason = M.rollback()
-    vim.api.nvim_echo({ { ok and '↶ ✓' or '! ' .. reason, ok and 'DiagnosticOk' or 'DiagnosticWarn' } }, false, {})
-  end, { desc = 'Undo the last reviewed group in memory' })
+  require('llmfe.command').install(editor, M)
 end
 
 function M.report()

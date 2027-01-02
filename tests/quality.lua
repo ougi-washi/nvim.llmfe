@@ -68,7 +68,7 @@ local function start(case)
   phase, attempts, forked, stopped, cancelled, held = case, {}, 0, 0, false, nil
   dofile('tests/fixtures/adapter.lua')(adapter())
   llmfe.setup({ root = root, discovery = false, memory = { persist = false } })
-  vim.cmd('2LLMFE change the selected value')
+  vim.cmd('2Llfme change the selected value')
 end
 local tick = vim.b.changedtick
 start('correct')
@@ -92,7 +92,7 @@ wait('error')
 assert(llmfe.status().error == 'evidence' and vim.fn.getline(2) == source)
 start('cancel')
 assert(vim.wait(2000, function() return held end, 2))
-vim.cmd('LLMFE! all')
+vim.cmd('Llfme! all')
 assert(cancelled and stopped == 1)
 held(nil, { edits = {} })
 vim.wait(20)

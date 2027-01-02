@@ -93,12 +93,12 @@ function M.label(choice, full)
 end
 
 local failures = {
-  model = 'model unavailable · :LLMFEModel',
-  models = 'no models available · :LLMFEModel',
-  route = 'account changed · :LLMFEModel',
-  rerouted = 'provider switched model · :LLMFEModel',
-  effort = 'unsupported reasoning · :LLMFEModel',
-  fast = 'Fast unavailable · :LLMFEModel',
+  model = 'model unavailable · :llfme model',
+  models = 'no models available · :llfme model',
+  route = 'account changed · :llfme model',
+  rerouted = 'provider switched model · :llfme model',
+  effort = 'unsupported reasoning · :llfme model',
+  fast = 'Fast unavailable · :llfme model',
   account = 'account lookup failed',
   Bubblewrap = 'check /usr/bin/bwrap and user namespaces',
   connect = 'connection failed',

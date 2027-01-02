@@ -132,7 +132,7 @@ llmfe.setup({
   root = vim.fn.getcwd(),
   memory = { persist = false },
 })
-vim.cmd('LLMFE Bump live value')
+vim.cmd('Llfme Bump live value')
 assert(
   vim.wait(15000, function()
     local status = llmfe.status()

@@ -337,7 +337,7 @@ function M.open(workspace, kind, owner, opts)
     local panel = workspace.panel
     if not owns_window(panel) then return M.close(workspace) end
     if kind == 'history' and panel.focus and not owner and not opts then
-      -- An explicit :LLMFEHistory always restores the whole project.
+      -- An explicit :llfme history always restores the whole project.
       panel.focus, panel.owner, panel.serial, panel.reading, panel.evidence = nil, nil, nil, nil, nil
       if panel.kind == kind then return render(panel) end
     end

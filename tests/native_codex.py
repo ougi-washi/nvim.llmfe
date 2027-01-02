@@ -229,7 +229,7 @@ def test(code_mode=False):
         assert server.peer_read, "subagent did not read the changed file"
         assert any(p["reasoning"]["effort"] == "high" for p in server.calls)
         mode = "standalone Code Mode + missing host" if code_mode else "direct tools"
-        print(f"✓ native Codex {mode}, approval, delegated read, resume, concurrent cancellation, :LLMFE review")
+        print(f"✓ native Codex {mode}, approval, delegated read, resume, concurrent cancellation, review")
 
 
 if __name__ == "__main__":

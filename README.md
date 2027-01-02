@@ -19,7 +19,7 @@ Requires Neovim 0.12+ and a [configured provider](doc/configuration.md). Native 
 
 ## Make an edit
 
-1. Run **`:LLMFEModel`**. Choose the provider, model, speed and reasoning where available. OpenCode Go and API appear separately.
+1. Run **`:llfme model`**. Choose the provider, model, speed and reasoning where available. OpenCode Go and API appear separately.
 2. Open a file or select code. Press **`<leader>a`**. Check the model above the prompt, type a request and press Enter.
 3. Press **`<leader>a`** again for live progress or an error. In the diff, press **Enter** to keep or **Backspace** to undo.
 
@@ -53,16 +53,22 @@ Press `,a` anywhere in the project to resume a request. A selection always start
 
 ## Commands
 
+Type `:llfme`, a space and Tab to see the subcommands. In Lua, use `vim.cmd('Llfme model')`.
+
 | Command | Action |
 |---|---|
-| `:LLMFEModel` | Choose a model for new requests. Your choice survives restarts. |
-| `:LLMFE simplify this function` | Send a request directly |
-| `:LLMFE` | Jump to the oldest waiting review |
-| `:LLMFEChanges` | Revisit edits and reverse decisions |
-| `:LLMFEHistory` | Search project requests and replies |
-| `:LLMFEReport` | Inspect checks and review findings |
-| `:LLMFE!` / `:LLMFE! all` | Cancel one request / all requests |
-| `:LLMFERollback` | Undo the latest edit group across buffers |
+| `:llfme model` | Choose a model for new requests. Your choice survives restarts. |
+| `:llfme simplify this function` | Send a request directly |
+| `:llfme` | Jump to the oldest waiting review or open the prompt |
+| `:llfme changes` | Revisit edits and reverse decisions |
+| `:llfme history` | Search project requests and replies |
+| `:llfme context` | Inspect referenced files and ranges |
+| `:llfme report` | Inspect checks and review findings |
+| `:llfme!` / `:llfme! all` | Cancel one request / all requests |
+| `:llfme rollback` | Undo the latest edit group across buffers |
+| `:llfme forget` | Stop this project's requests and clear its local history and rollback data |
+
+To send a subcommand as the entire prompt, use `:llfme -- model`.
 
 Native agents can edit beyond the selection. Set `discovery = false` to restrict edits to approved ranges and disable agent tools.
 

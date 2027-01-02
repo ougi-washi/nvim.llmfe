@@ -19,7 +19,7 @@ require("llmfe").setup({
 })
 ```
 
-Run `:LLMFEReport` for results or `:lua =require("llmfe").report().verification`
+Run `:llfme report` for results or `:lua =require("llmfe").report().verification`
 for details. LLMFE checks the baseline, proposal and accepted text.
 Native edits stay visible. Isolated previews wait for required checks to pass.
 
@@ -33,7 +33,7 @@ Native edits stay visible. Isolated previews wait for required checks to pass.
 | `required` | Default `true`. Set `false` for advisory checks. |
 | `timeout` | Override the runner timeout in milliseconds. |
 | `toolchain` | Additional executables required in `/usr/bin`. |
-| `cache` | Reuse successful runs by default. Uncached prerequisites disable reuse. `:LLMFEForget` clears project state. |
+| `cache` | Reuse successful runs by default. Uncached prerequisites disable reuse. `:llfme forget` clears project state. |
 
 | `mode` | Pass condition |
 |---|---|

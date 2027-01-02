@@ -9,7 +9,7 @@ for i = 1, n do
 end
 T.setup()
 api.nvim_win_set_cursor(0, { 2, 0 })
-vim.cmd('2LLMFE change values')
+vim.cmd('2Llfme change values')
 local a = T.take()
 assert(not a.prompt:find('original', 1, true) and a.prompt:find('large.txt:2-2', 1, true))
 local next_lines = { 'head', 'updated', payload }

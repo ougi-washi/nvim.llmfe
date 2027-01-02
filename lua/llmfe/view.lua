@@ -245,7 +245,7 @@ function View:progress(buf, row, message, workspace, action)
     line_color('LlmfeProgress', 'DiagnosticInfo', 0x539bf5, 236, 254)
     local key = workspace and workspace.config.key_hint
     active[self] = {
-      started = vim.uv.hrtime(), key = key and key ~= ':LLMFE' and fn.keytrans(vim.keycode(key)) or nil,
+      started = vim.uv.hrtime(), key = key and key ~= ':llfme' and fn.keytrans(vim.keycode(key)) or nil,
       release = workspace and require('llmfe.goto_output').attach(workspace, buf),
     }
   end
@@ -275,7 +275,7 @@ function View:ready(origin, target, count, key, issue, busy)
     if busy and busy.buf == buf and busy.row == line then return end
     local chunks = { { '  ' .. message, 'DiagnosticOk' } }
     if issue then chunks[#chunks + 1] = { '   ! ' .. issue, 'DiagnosticWarn' } end
-    chunks[#chunks + 1] = { '   ' .. (key or ':LLMFE'), 'DiagnosticOk' }
+    chunks[#chunks + 1] = { '   ' .. (key or ':llfme'), 'DiagnosticOk' }
     api.nvim_buf_set_extmark(buf, self.ns, line, 0, {
       line_hl_group = 'LlmfeReady',
       sign_text = '◆',

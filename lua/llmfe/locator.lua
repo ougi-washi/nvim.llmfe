@@ -64,7 +64,7 @@ function M.refresh(workspace)
     end
   end
   local parts = {}
-  if workspace.failure then parts[#parts + 1] = '! ' .. workspace.failure.reason .. '  :LLMFEReport' end
+  if workspace.failure then parts[#parts + 1] = '! ' .. workspace.failure.reason .. '  :llfme report' end
   if running > 0 then parts[#parts + 1] = '⠹ ' .. running .. ' active' end
   if empty > 0 then parts[#parts + 1] = '∅ 0' end
   if failed > 0 then parts[#parts + 1] = failed == 1 and error_text or '! ' .. failed end
