@@ -215,10 +215,10 @@ Use setup() for editor options. To change the key to <Leader>e:
 Native mode needs Linux user namespaces, /usr/bin/bwrap, /usr/bin/nsenter
 and FUSE 3 with /dev/fuse and /usr/bin/fusermount3. The first request builds
 the bundled helper with /usr/bin/cc and caches it under
-stdpath("cache")/llmfe; libfuse3 headers are required once. Each request uses
-a private copy-on-write workspace at the original project path. The real
-checkout stays untouched until you save or confirm Disk operations, and .git
-stays private.
+stdpath("cache")/llmfe; a C compiler and libfuse3 headers are needed whenever
+the helper must be built. Each request uses a private copy-on-write workspace
+at the original project path. The real checkout stays untouched until you
+save or confirm Disk operations, and .git stays private.
 Use discovery = false to turn off provider tools and automatic lookups.
 >lua
     require("llmfe").setup({ discovery = false })

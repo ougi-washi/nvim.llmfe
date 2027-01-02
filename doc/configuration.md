@@ -67,10 +67,11 @@ Use `@path` to specify targets or `+ path` for a new file. See `:help llmfe-scop
 Native mode needs Linux user namespaces, `/usr/bin/bwrap`, util-linux
 `/usr/bin/nsenter` and FUSE 3 (`/dev/fuse`, `/usr/bin/fusermount3`). The first
 request compiles the bundled helper with `/usr/bin/cc` and caches it under
-`stdpath("cache")/llmfe`; libfuse3 headers are required once. Each request gets
-an independent copy-on-write workspace at the original project path,
-including uncommitted files and unsaved buffers. A filtered read-only FUSE
-view reads untouched files on demand, while modified files live in private
+`stdpath("cache")/llmfe`; a C compiler and libfuse3 headers are needed whenever
+the helper must be built. Each request gets an independent copy-on-write
+workspace at the original project path, including uncommitted files and
+unsaved buffers. The filtered read-only FUSE view serves untouched files on
+demand and overlays unsaved buffers, while agent edits live in private
 OverlayFS storage. The real `.git` directory, index, history, hooks and remotes
 stay outside the workspace, and no Git repository or commits are created.
 
