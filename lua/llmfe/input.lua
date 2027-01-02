@@ -1,6 +1,14 @@
 local api, fn = vim.api, vim.fn
 local M = {}
 
+function M.disable_completion(buf)
+  vim.b[buf].completion, vim.b[buf].blink_cmp_enabled, vim.b[buf].minicompletion_disable = false, false, true
+  local cmp = package.loaded.cmp
+  if type(cmp) == 'table' and type(cmp.setup) == 'table' and cmp.setup.buffer then
+    cmp.setup.buffer({ enabled = false })
+  end
+end
+
 local function size(parent)
   local rows = api.nvim_win_get_height(parent)
   local width = math.max(1, api.nvim_win_get_width(parent) - 2)
@@ -84,11 +92,7 @@ function M.open(opts, callback)
     wo.foldenable, wo.smoothscroll, wo.virtualedit = false, true, 'onemore'
   end
   open_window()
-  vim.b[buf].completion, vim.b[buf].blink_cmp_enabled, vim.b[buf].minicompletion_disable = false, false, true
-  local cmp = package.loaded.cmp
-  if type(cmp) == 'table' and type(cmp.setup) == 'table' and cmp.setup.buffer then
-    cmp.setup.buffer({ enabled = false })
-  end
+  M.disable_completion(buf)
 
   local closed, warning = false, false
   local function resize()

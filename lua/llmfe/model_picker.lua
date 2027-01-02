@@ -2,7 +2,7 @@ local api, fn = vim.api, vim.fn
 local model = require('llmfe.model')
 local catalog = require('llmfe.catalog')
 local fit = require('llmfe.view_text').fit
-local ns = api.nvim_create_namespace('llmfe.models')
+local List = require('llmfe.model_list')
 local Picker = {}
 Picker.__index = Picker
 
@@ -28,54 +28,25 @@ function Picker:close()
   if api.nvim_get_current_win() == self.parent then self.resume() end
 end
 
-local function row(label, value, current, note)
-  return { label = label, value = value, current = current, note = note }
+local function row(label, value, current, note, route)
+  return { label = label, value = value, current = current, note = note, route = route }
 end
 
 function Picker:show(step, title, rows, selected)
   if not self:active() then return end
-  self.step, self.title, self.rows = step, title, rows
-  local buf, win = self.buf, self.win
-  local footer = ' ↵ select   ← back   Esc '
-  if step == 'providers' then footer = ' ↵ select   Esc '
+  local key = (step == 'loading' or step == 'error') and 'models' or step
+  local query
+  if self.key ~= key then
+    if self.key then self.queries[self.key] = self.list.query end
+    self.key, query = key, self.queries[key] or ''
+  end
+  self.step = step
+  local footer = ' ↑↓ move   ↵ select   ← back   Esc '
+  if step == 'providers' then footer = ' ↑↓ move   ↵ select   Esc '
   elseif step == 'loading' then footer = ' ← back   Esc '
-  elseif step == 'error' then footer = ' ↵ retry   ← back   Esc '
-  elseif step == 'models' then footer = ' ↵ select   / search   ← back   Esc ' end
-  if self.provider == 'local' and (step == 'models' or step == 'error' or step == 'loading') then
-    footer = ' u URL  ' .. footer
-  end
-  local lines, width, height = {}, math.max(44, fn.strdisplaywidth(title) + 2), #rows
-  for i, item in ipairs(rows) do
-    local line = (item.current and ' ✓ ' or '   ') .. item.label
-    item.ending = #line
-    lines[i] = line .. (item.note and '  ' .. item.note or '')
-    width = math.max(width, fn.strdisplaywidth(lines[i]) + 1)
-  end
-  width = math.max(1, math.min(width, vim.o.columns - 4, 100))
-  vim.wo[win].wrap = step == 'error'
-  if step == 'error' then height = math.ceil(fn.strdisplaywidth(lines[1]) / width) end
-  height = math.max(1, math.min(height, math.floor(vim.o.lines * 0.65)))
-  api.nvim_win_set_config(win, {
-    relative = 'editor', row = math.max(0, math.floor((vim.o.lines - height - 2) / 2)),
-    col = math.max(0, math.floor((vim.o.columns - width - 2) / 2)),
-    width = width, height = height,
-    title = { { fit(' ' .. title .. ' ', width), step == 'error' and 'DiagnosticWarn' or 'Title' } },
-    footer = { { fit(footer, width), 'Comment' } }, footer_pos = 'left',
-  })
-  vim.bo[buf].modifiable = true
-  api.nvim_buf_clear_namespace(buf, ns, 0, -1)
-  api.nvim_buf_set_lines(buf, 0, -1, false, lines)
-  vim.bo[buf].modifiable = false
-  for i, item in ipairs(rows) do
-    local function hl(from, to, group)
-      api.nvim_buf_set_extmark(buf, ns, i - 1, from, { end_col = to, hl_group = group })
-    end
-    if item.current then hl(1, item.ending, 'DiagnosticOk') end
-    if item.note then hl(item.ending, #lines[i], 'Comment') end
-    if step == 'error' then hl(0, #lines[i], 'DiagnosticWarn') end
-  end
-  vim.wo[win].cursorline = step ~= 'loading' and step ~= 'error'
-  api.nvim_win_set_cursor(win, { selected or 1, 0 })
+  elseif step == 'error' then footer = ' ↵ retry   ← back   Esc ' end
+  if self.provider == 'local' and key == 'models' then footer = ' Ctrl-L URL  ' .. footer end
+  self.list:show(step, title, footer, rows, selected, query)
 end
 
 function Picker:providers()
@@ -110,9 +81,7 @@ function Picker:models()
     local route = item.source or listing.source
     local source = model.source(self.provider, route)
     local label = item.name or item.id
-    if source and source ~= name then label = source .. '  ' .. label end
-    local hint = item.name and item.name ~= item.id and item.id or nil
-    rows[i] = row(label, item, self:current(item.id, route), hint)
+    rows[i] = row(label, item, self:current(item.id, route), nil, source ~= name and source or nil)
     if item.id == wanted then selected = i end
     if item.id == current then found = rows[i].current end
   end
@@ -132,6 +101,9 @@ end
 
 function Picker:connect(provider, url)
   self:stop()
+  if self.provider ~= provider then
+    self.queries.models, self.queries.speed, self.queries.effort = nil, nil, nil
+  end
   self.provider, self.choice = provider, { provider = provider }
   if not model.names[provider] then return self:save() end
   if provider == 'local' then
@@ -176,6 +148,7 @@ function Picker:location()
     self.input = nil
     if not self:active() then return end
     if api.nvim_get_current_win() ~= self.win then api.nvim_set_current_win(self.win) end
+    vim.cmd('startinsert!')
     if not url then
       if reconnect then self:connect('local', self.choice.url) end
       return
@@ -223,10 +196,13 @@ function Picker:save()
 end
 
 function Picker:choose()
-  local value = self.rows[api.nvim_win_get_cursor(self.win)[1]].value
-  if self.step == 'providers' then return self:connect(value) end
   if self.step == 'error' then return self:connect(self.provider, self.choice.url) end
+  local item = self.list:selected()
+  if not item then return end
+  local value = item.value
+  if self.step == 'providers' then return self:connect(value) end
   if self.step == 'models' then
+    if self.item ~= value then self.queries.speed, self.queries.effort = nil, nil end
     self.item = value
     self.choice.model, self.choice.source = value.id, value.source or self.listing.source
     self.choice.effort, self.choice.fast = nil, nil
@@ -243,6 +219,7 @@ end
 
 function Picker:back()
   if self.step == 'providers' then return self:close() end
+  self.list:sync()
   if self.step == 'effort' and self.choice.fast ~= nil then return self:speed() end
   if self.step == 'effort' or self.step == 'speed' then return self:models() end
   self:providers()
@@ -252,35 +229,56 @@ function Picker.open(workspace, root, resume)
   local buf = api.nvim_create_buf(false, true)
   local self = setmetatable({
     buf = buf, workspace = workspace, root = root, parent = api.nvim_get_current_win(), resume = resume,
+    queries = {},
   }, Picker)
   workspace.picker = self
-  vim.cmd('stopinsert')
-  vim.bo[buf].bufhidden, vim.bo[buf].modeline, vim.bo[buf].undofile = 'wipe', false, false
-  vim.bo[buf].undolevels = -1
+  local bo = vim.bo[buf]
+  bo.bufhidden, bo.modeline, bo.undofile = 'wipe', false, false
+  bo.undolevels, bo.textwidth, bo.wrapmargin, bo.formatoptions = -1, 0, 0, ''
+  bo.autoindent, bo.smartindent, bo.cindent, bo.indentexpr = false, false, false, ''
   self.win = api.nvim_open_win(buf, true, {
     relative = 'editor', row = 0, col = 0, width = 1, height = 1,
     border = 'rounded', style = 'minimal', zindex = 70, noautocmd = true,
   })
-  vim.wo[self.win].wrap = false
-  local function map(keys, action)
+  local wo = vim.wo[self.win]
+  wo.wrap, wo.scrolloff, wo.foldenable, wo.virtualedit = false, 0, false, 'onemore'
+  require('llmfe.input').disable_completion(buf)
+  self.list = List.new(self.win, buf)
+  local opts = { buffer = buf, silent = true, nowait = true }
+  local function action(keys, name, callback)
+    local plug = '<Plug>(llmfe-picker-' .. name .. ')'
+    local function run()
+      if not self:active() then return end
+      callback(self)
+      if self:active() and not self.input then vim.cmd('startinsert!') end
+    end
+    vim.keymap.set('n', plug, run, opts)
     for _, key in ipairs(keys) do
-      vim.keymap.set('n', key, function()
-        if self:active() then action(self) end
-      end, { buffer = buf, silent = true, nowait = true })
+      vim.keymap.set('n', key, run, opts)
+      vim.keymap.set('i', key, '<Esc>' .. plug, opts)
     end
   end
-  map({ '<CR>', '<Right>' }, Picker.choose)
-  map({ '<Left>', '<BS>' }, Picker.back)
-  map({ '<Esc>', 'q', '<C-C>' }, Picker.close)
-  map({ 'u' }, Picker.location)
-  vim.keymap.set('n', '<Up>', 'k', { buffer = buf, silent = true })
-  vim.keymap.set('n', '<Down>', 'j', { buffer = buf, silent = true })
+  action({ '<CR>', '<Right>' }, 'choose', Picker.choose)
+  action({ '<Left>' }, 'back', Picker.back)
+  action({ '<Esc>', '<C-C>' }, 'close', Picker.close)
+  action({ '<C-L>' }, 'url', Picker.location)
+  vim.keymap.set('i', '<BS>', function()
+    return api.nvim_get_current_line() == '' and '<Esc><Plug>(llmfe-picker-back)' or '<BS>'
+  end, vim.tbl_extend('force', opts, { expr = true }))
+  local function move(keys, delta)
+    for _, key in ipairs(keys) do
+      vim.keymap.set({ 'n', 'i' }, key, function() self.list:move(delta) end, opts)
+    end
+  end
+  move({ '<Up>', '<C-P>', '<S-Tab>' }, -1)
+  move({ '<Down>', '<C-N>', '<Tab>' }, 1)
+  api.nvim_create_autocmd({ 'TextChanged', 'TextChangedI', 'TextChangedP' }, {
+    buffer = buf,
+    callback = function() if self:active() then self.list:sync() end end,
+  })
   api.nvim_create_autocmd('VimResized', {
     buffer = buf,
-    callback = function()
-      if not self:active() then return end
-      self:show(self.step, self.title, self.rows, api.nvim_win_get_cursor(self.win)[1])
-    end,
+    callback = function() if self:active() then self.list:render() end end,
   })
   api.nvim_create_autocmd({ 'BufWipeout', 'WinLeave' }, {
     buffer = buf,
@@ -293,6 +291,7 @@ function Picker.open(workspace, root, resume)
     end,
   })
   self:providers()
+  vim.cmd('startinsert!')
 end
 
 return Picker

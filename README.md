@@ -19,7 +19,7 @@ Requires Neovim 0.12+ and a [configured provider](doc/configuration.md). Native 
 
 ## Make an edit
 
-1. Run **`:llfme model`**. Choose the provider, model, speed and reasoning where available. OpenCode Go and API appear separately.
+1. Run **`:llfme model`**. Type to filter, then press Enter at each step. Try `open` → `go flash` or `api flash`. Use ↑ / ↓ to move and ← to go back.
 2. Open a file or select code. Press **`<leader>a`**. Check the model above the prompt, type a request and press Enter.
 3. Press **`<leader>a`** again for live progress or an error. In the diff, press **Enter** to keep or **Backspace** to undo.
 

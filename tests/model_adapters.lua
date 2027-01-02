@@ -7,19 +7,11 @@ vim.cmd.edit(root .. '/source')
 local source = api.nvim_get_current_buf()
 local llmfe = require('llmfe')
 local model = require('llmfe.model')
-local function text() return table.concat(api.nvim_buf_get_lines(0, 0, -1, false), '\n') end
+local list = dofile('tests/fixtures/model_picker.lua')
+local text, pick = list.contents, list.pick
 local function feed(keys) api.nvim_feedkeys(vim.keycode(keys), 'mx', false) end
 local function wait(ready)
   assert(vim.wait(2000, ready, 2), vim.inspect({ text(), llmfe.status(), fn.execute('messages') }))
-end
-local function pick(label)
-  wait(function() return text():find(label, 1, true) end)
-  for i, line in ipairs(api.nvim_buf_get_lines(0, 0, -1, false)) do
-    if line:find(label, 1, true) then
-      api.nvim_win_set_cursor(0, { i, 0 })
-      return feed('<CR>')
-    end
-  end
 end
 local opts = { root = root, discovery = false, memory = { persist = false } }
 local process = require('llmfe.providers.process')
@@ -70,7 +62,7 @@ vim.ui.input = function(_, done)
   })
 end
 local function location(url)
-  feed('u')
+  feed('<C-L>')
   vim.wait(10)
   assert(api.nvim_win_is_valid(picker) and api.nvim_get_current_win() == input)
   api.nvim_win_close(input, true)

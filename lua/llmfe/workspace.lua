@@ -51,6 +51,22 @@ function Workspace:select(choice)
   for session in pairs(self.sessions) do session:release_idle() end
 end
 
+-- A switch out of an Insert-mode prompt otherwise moves the destination
+-- cursor back one character when Neovim returns to Normal mode.
+local function leave_insert()
+  if vim.fn.mode():match('^[iR]') then
+    local win, cursor = api.nvim_get_current_win(), api.nvim_win_get_cursor(0)
+    api.nvim_create_autocmd('InsertLeave', {
+      buffer = api.nvim_get_current_buf(),
+      once = true,
+      callback = function()
+        if api.nvim_get_current_win() == win then api.nvim_win_set_cursor(win, cursor) end
+      end,
+    })
+  end
+  vim.cmd('stopinsert')
+end
+
 function Workspace:choose_model()
   if self.picker then return end
   local edit = self.front
@@ -60,7 +76,8 @@ function Workspace:choose_model()
   if reviewing then edit:pending(edit.issue) end
   require('llmfe.model_picker').open(self, root, function()
     if api.nvim_get_current_buf() ~= source then return end
-    if draft and edit.draft == draft and source == draft.buf then draft.resume() end
+    if draft and edit.draft == draft and source == draft.buf then return draft.resume() end
+    leave_insert()
     if reviewing and edit.serial == serial and edit.phase == 'paused' and self.front == edit then
       self:jump(edit)
       if edit.phase == 'review' then edit.view:restore_page(page) end
@@ -105,21 +122,6 @@ function Workspace:draft_for(buf)
     local edit = self.drafts[i]
     if edit.draft.source == buf then return edit end
   end
-end
-
--- A switch out of an Insert-mode prompt otherwise moves the destination
--- cursor back one character when Neovim returns to Normal mode.
-local function leave_insert()
-  if not vim.fn.mode():match('^[iR]') then return end
-  local win, cursor = api.nvim_get_current_win(), api.nvim_win_get_cursor(0)
-  api.nvim_create_autocmd('InsertLeave', {
-    buffer = api.nvim_get_current_buf(),
-    once = true,
-    callback = function()
-      if api.nvim_get_current_win() == win then api.nvim_win_set_cursor(win, cursor) end
-    end,
-  })
-  vim.cmd('stopinsert')
 end
 
 -- A hidden prompt keeps its original selection, review and scratch buffer.

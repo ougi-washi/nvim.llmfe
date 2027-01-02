@@ -24,8 +24,9 @@ sandbox settings control which commands can actually run.
 
 Open **`:llfme model`** or press **Tab** in a new prompt. First use opens the picker automatically. Nothing is selected until you confirm.
 
-- Use ↑ / ↓ and Enter. Search the list with `/`. Go back with ← or cancel with Esc.
-- Check the source before choosing. **OpenCode Go** and **OpenCode API** can offer the same model name. The full ID identifies the route.
+- Type to filter each list. Press Enter to choose a provider, then search models by name, ID or route. You can type while the list loads.
+- Try `open` → Enter → `go flash` or `api flash`. **OpenCode Go** and **OpenCode API** can offer the same model. Check the highlighted row and its ID.
+- Move with ↑ / ↓. Ctrl-U clears the search. ← restores the previous list and its search. Esc cancels.
 - Choose Fast or Standard for supported Codex models, then a reasoning level if offered.
 - The prompt shows the selection. A switch applies to drafts, retries and new tasks. Running requests, reviews and refinements keep their original model.
 
@@ -40,7 +41,7 @@ LLMFE saves one choice across projects in `stdpath("state")/llmfe/model.json`, s
 | Gemini | Gemini CLI with `gemini --acp` and deny-all policy | Isolated |
 | Local | Loopback server with `/models`, `/chat/completions` and JSON schema support | Isolated |
 
-For **Local**, press `u` to change the server URL. The default is `http://127.0.0.1:8012/v1`. For a [Lua adapter](adapters.md), register it before setup.
+For **Local**, press Ctrl-L to change the server URL. The default is `http://127.0.0.1:8012/v1`. For a [Lua adapter](adapters.md), register it before setup.
 
 Set `key` to change the shortcut (default `"<leader>a"`) or `false` for commands only. Existing mappings take priority.
 

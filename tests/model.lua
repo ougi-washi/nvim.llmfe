@@ -9,22 +9,14 @@ local source = api.nvim_get_current_buf()
 local llmfe = require('llmfe')
 local opts = { root = dir .. '/project' }
 local function setup() llmfe.setup(opts) end
-local function contents() return table.concat(api.nvim_buf_get_lines(0, 0, -1, false), '\n') end
+local picker = dofile('tests/fixtures/model_picker.lua')
+local contents, pick = picker.contents, picker.pick
 local function title() return api.nvim_win_get_config(0).title[1][1] end
 local function has(text) return contents():find(text, 1, true) end
 local function wait(test)
   assert(vim.wait(2000, test, 2), vim.inspect({ llmfe.status(), contents(), fn.execute('messages') }))
 end
 local function feed(keys) api.nvim_feedkeys(vim.keycode(keys), 'mx', false) end
-local function pick(text)
-  for i, line in ipairs(api.nvim_buf_get_lines(0, 0, -1, false)) do
-    if line:find(text, 1, true) then
-      api.nvim_win_set_cursor(0, { i, 0 })
-      return feed('<CR>')
-    end
-  end
-  error(text .. ' missing in ' .. contents())
-end
 setup()
 assert(vim.tbl_contains(fn.getcompletion('Llfme mo', 'cmdline'), 'model'))
 assert(not llmfe.status().provider)
@@ -70,7 +62,7 @@ end
 mock('codex')
 mock('opencode')
 feed(':llfme model<CR>')
-assert(has('OpenCode') and has('Codex') and not vim.bo.modifiable)
+assert(has('OpenCode') and has('Codex') and api.nvim_get_current_line() == '')
 pick('OpenCode')
 wait(function() return has('OpenCode Go') and has('OpenCode API') end)
 assert(has(name) and callbacks[1].closed)
@@ -87,7 +79,7 @@ feed(',ahello')
 assert(title():find('OpenCode Go', 1, true) and title():find('flash-fast', 1, true) and title():find('high'))
 feed('<Tab>')
 pick('Codex')
-wait(function() return has('gpt-big') end)
+wait(function() return has('Big') end)
 pick('gpt-big')
 assert(has('Fast') and has('Standard'))
 pick('Fast')
@@ -103,7 +95,7 @@ assert(llmfe.status().fast == false)
 catalogs.codex.source = 'API'
 vim.cmd('Llfme model')
 pick('Codex')
-wait(function() return has('gpt-big') end)
+wait(function() return has('Big') end)
 assert(not has('✓') and title():find('Saved route unavailable', 1, true))
 pick('gpt-big')
 assert(not has('✓'))
@@ -113,7 +105,7 @@ feed('<Esc>')
 assert(llmfe.status().source == 'ChatGPT Pro' and llmfe.status().fast == false)
 vim.cmd('Llfme model')
 pick('Codex')
-wait(function() return has('gpt-small') end)
+wait(function() return has('Small') end)
 pick('gpt-small')
 assert(llmfe.status().model == 'gpt-small' and not llmfe.status().effort and llmfe.status().fast == nil)
 catalogs.opencode = nil

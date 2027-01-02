@@ -33,19 +33,7 @@ for provider, catalog in pairs(catalogs) do
   end
 end
 
-local function pick(label)
-  local row
-  assert(vim.wait(2000, function()
-    for i, line in ipairs(T.lines()) do
-      if line:find(label, 1, true) then
-        row = i
-        return true
-      end
-    end
-  end, 5), label .. ' missing in ' .. T.contents())
-  api.nvim_win_set_cursor(0, { row, 0 })
-  T.feed('<CR>')
-end
+local pick = dofile('tests/fixtures/model_picker.lua').pick
 
 local function choose(choice)
   local buf = api.nvim_get_current_buf()
@@ -146,7 +134,8 @@ assert(retry.prompt:find('retry after switching', 1, true))
 finish(retry, direct, 'api-thread')
 T.idle()
 vim.cmd('Llfme changes')
-pick('alpha.txt')
+assert(fn.search('alpha.txt', 'cw') > 0)
+T.feed('<CR>')
 inspect_from_review()
 T.feed(',arevisit alpha<CR>')
 local archived = take(codex, 'codex-thread')

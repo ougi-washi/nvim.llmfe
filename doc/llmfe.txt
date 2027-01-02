@@ -159,8 +159,10 @@ Neovim requires an uppercase initial in scripts. Use :Llfme there, e.g.
 `vim.cmd('Llfme model')` in Lua.
 
 :llfme model                                                 *:llfme-model*
-    Choose a provider and model. Use Up / Down and Enter. Search with /.
-    Left goes back. Esc cancels. For Local, press u to change the URL.
+    Type to filter. Use Up / Down and Enter. Choose a provider, then
+    search by model name, ID or route. Try "go flash" or "api flash".
+    CTRL-U clears the search. Left goes back. Esc cancels.
+    For Local, press CTRL-L to change the URL.
     Choose Codex speed and a reasoning level when available.
 :llfme                                                             *:llfme*
     Jump to the oldest waiting review or invoke LLMFE at the cursor.
