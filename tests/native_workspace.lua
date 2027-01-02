@@ -85,6 +85,7 @@ local denied_assets = {
 for index, value in ipairs(denied_assets) do
   put(root .. '/asset-' .. index, 'data\0' .. value .. '\0more')
 end
+put(root .. '/asset-split', ('x'):rep(262144 - 2) .. 'ghp_' .. secret)
 assert(uv.fs_symlink(parent .. '/sibling', root .. '/link'))
 assert(vim.system({ 'git', 'init', '--quiet' }, { cwd = root }):wait().code == 0)
 put(root .. '/.git/info/exclude', 'not-on-disk\n')
@@ -136,6 +137,8 @@ for index in ipairs(denied_assets) do
   assert(not uv.fs_lstat(ws.path .. '/' .. name), 'exposed credential in binary asset ' .. index)
 end
 assert(not listing:find('credentials-inline', 1, true))
+assert(not listing:find('asset-split', 1, true))
+assert(not uv.fs_lstat(ws.path .. '/asset-split'))
 opts.progress = nil
 local other = assert(await(open))
 assert(ws.path ~= other.path and ws.root == root)
@@ -164,7 +167,7 @@ test -z "$LLMFE_EXAMPLE_PRIVATE"
 test -z "$NVIM"
 test ! -e "$HOME/.ssh/id_rsa"
 test ! -e ../sibling
-for f in .env.prod private.key vendor/a ignored credentials-inline credentials-inline.dat link \
+for f in .env.prod private.key vendor/a ignored credentials-inline credentials-inline.dat asset-split link \
          newly-hidden unsaved-ignored not-on-disk; do
   test ! -e "$f" || exit 1
 done

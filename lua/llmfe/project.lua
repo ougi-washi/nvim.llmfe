@@ -2,6 +2,7 @@
 -- No background work between requests. Only verified source text is cached.
 local api, uv = vim.api, vim.uv
 local scope = require('llmfe.scope')
+local sensitive = require('llmfe.sensitive')
 local inventory = require('llmfe.inventory')
 local stamp = inventory.stamp
 local Project = {}
@@ -259,65 +260,19 @@ function Project:index()
   return true
 end
 
-local printable = vim.lpeg.R('\9\13', ' \126', '\128\255') ^ 0 * -vim.lpeg.P(1)
-
--- This pure function also runs on libuv workers. Keep the input intact so
--- assignments split across lines are checked just like single-line ones.
-local function secrets(text)
-  if text:find('BEGIN ', 1, true) and text:find('BEGIN [A-Z ]*PRIVATE KEY')
-    or text:find('://', 1, true) and text:find('://[^%s/:]+:[^%s/]+@') then return true end
-  if text:find('gh', 1, true) or text:find('github_pat_', 1, true) or text:find('sk-', 1, true)
-    or text:find('AKIA', 1, true) or text:find('xox', 1, true) then
-    for _, prefix in ipairs({ 'gh[pousr]_', 'github_pat_', '%f[%w]sk%-', 'AKIA', 'xox[abprs]%-' }) do
-      for value in text:gmatch(prefix .. '([%w_%-]+)') do
-        if #value >= 16 then return true end
-      end
-    end
-  end
-  if not text:find(':', 1, true) and not text:find('=', 1, true) then return false end
-  local secret_keys = { 'apikey', 'password', 'secret', 'accesstoken', 'authtoken', 'privatekey' }
-  -- Anchor on token boundaries. Reattempting a greedy match at each byte
-  -- of a long identifier would make validation quadratic.
-  for name, value in text:gmatch([=[%f[%w_%-]([%w_%-]+)["']?%s*[:=]%s*["']?([^%s",'{};]+)]=]) do
-    if #value >= 12 and value:match('^[%w_+%./=%-]+$') then
-      local key = name:lower():gsub('[_%-]', '')
-      for _, suffix in ipairs(secret_keys) do
-        if key:sub(-#suffix) == suffix then return true end
-      end
-    end
-  end
-  return false
-end
-
 function M.sensitive(text, project)
-  if not printable:match(text) then return true end
-  if not project or #text <= block then return secrets(text) end
+  if not sensitive.printable:match(text) then return true end
+  if not project or #text <= block then return sensitive.secrets(text) end
   local result = coroutine.yield(function(resume)
-    local worker = uv.new_work(secrets, resume)
+    local worker = uv.new_work(sensitive.secrets, resume)
     if not worker:queue(text) then resume(true) end
   end)
   return result ~= false
 end
 
-local function asset_candidates()
-  local l = vim.lpeg
-  local id = l.R('az', 'AZ', '09') + l.S('_-')
-  local space = l.R('\0\32') + l.S('\127')
-  local url = l.P('://') * (1 - space - l.S('/:')) ^ 1 * ':' * (1 - space - l.S('/@')) ^ 0 * '@'
-  local assignment = l.S(':=') * space ^ 0 * l.S([["']]) ^ -1 * (id + l.S('+./=')) ^ 12
-  local token_start = l.S('gAsx')
-  local marker = l.P('BEGIN') + url + assignment + token_start * id ^ 16
-  local skip = (1 - l.S(':=B') - token_start) ^ 0
-  return skip * (-marker * 1 * skip) ^ 0 * marker
-end
+function M.sensitive_asset(raw) return sensitive.asset(raw) end
 
-local candidates
-function M.sensitive_asset(raw)
-  if printable:match(raw) then return secrets(raw) end
-  candidates = candidates or asset_candidates()
-  if not candidates:match(raw) then return false end
-  return secrets((raw:gsub('[%z\1-\8\14-\31\127]', ' ')))
-end
+function M.sensitive_asset_scanner() return sensitive.asset_scanner() end
 
 function Project:locate(name)
   if not self.names[name] or scope.ignored(self.root, name, self.rules, false, true) then

@@ -11,7 +11,7 @@ end
 
 local function serve(library, private, owner)
   package.path = vim.fs.dirname(vim.fs.dirname(script)) .. '/?.lua;' .. package.path
-  local sensitive = require('llmfe.project').sensitive_asset
+  local sensitive = require('llmfe.sensitive')
   local stamp = require('llmfe.inventory').stamp
   ffi.cdef([[
     struct entry;
@@ -61,10 +61,20 @@ local function serve(library, private, owner)
     if fd < 0 then return fd end
     if stamp(uv.fs_fstat(fd)) ~= item.key then return ESTALE end
     if not item.saved then
-      local raw = uv.fs_read(fd, item.size + 1, 0)
-      if raw then lib.llmfe_count(#raw) end
-      if not raw or #raw ~= item.size or stamp(uv.fs_fstat(fd)) ~= item.key then return ESTALE end
-      item.hidden = sensitive(raw)
+      local scanner, offset, hidden = sensitive.asset_scanner(), 0, false
+      while offset < item.size do
+        local chunk = uv.fs_read(fd, math.min(262144, item.size - offset), offset)
+        if not chunk or #chunk == 0 then return ESTALE end
+        lib.llmfe_count(#chunk)
+        offset = offset + #chunk
+        if scanner:update(chunk) then
+          hidden = true
+          break
+        end
+      end
+      if not hidden then hidden = scanner:finish() end
+      if stamp(uv.fs_fstat(fd)) ~= item.key then return ESTALE end
+      item.hidden = hidden
       if item.hidden then return ENOENT end
       item.saved = ffi.gc(lib.llmfe_freeze(out), ffi.C.free)
       if item.saved == nil then return ENOMEM end

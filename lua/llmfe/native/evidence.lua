@@ -88,7 +88,7 @@ function M.read(run, text)
       end
     end
     if row == 'PASS' then pass = true end
-    if row == 'BLOCKED' then return defects, false end
+    if row == 'BLOCKED' then return defects, false, pending end
   end
   return defects, pass or #defects > 0, pending
 end

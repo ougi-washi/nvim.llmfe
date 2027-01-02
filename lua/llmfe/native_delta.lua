@@ -92,6 +92,7 @@ return function(s, allowed, paths, final)
     if not stat then
       if reason == 'ENOENT' then
         if paths and s.original[name] then
+          if s.locked[name] then error('reference changed ' .. name, 0) end
           files.at(s.path, name, false, function(merged)
             local info, problem, code = uv.fs_lstat(merged)
             if code == 'ENOENT' then

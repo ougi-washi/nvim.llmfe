@@ -173,9 +173,16 @@ llmfe.edit('inconclusive review')
 call = T.take()
 call:write('counter.lua', { 'return 26' })
 call:finish()
-T.take(true):finish('FIX counter.lua:1 | incomplete finding\nBLOCKED')
+T.take(true):finish(
+  'WHY counter.lua:1 | inconclusive | counter.lua:1\nFIX counter.lua:1 | incomplete finding\nBLOCKED'
+)
 no_followup('a blocked review must not initiate corrections')
 assert(llmfe.status().error == 'review' and llmfe.report().reviews.independent == 'incomplete')
+local blocked_refs = llmfe.context()
+assert(
+  #blocked_refs == 1 and blocked_refs[1].path == 'counter.lua' and blocked_refs[1].text == 'return 26',
+  vim.inspect(blocked_refs)
+)
 assert(llmfe.rollback() and T.contents() == 'return 0')
 
 -- A user can keep an early edit before the provider disconnects.
